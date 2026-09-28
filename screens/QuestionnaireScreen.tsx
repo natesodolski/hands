@@ -1,12 +1,12 @@
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { getAuth } from 'firebase/auth';
+import { getAuth, signOut } from 'firebase/auth';
 import { doc, setDoc } from 'firebase/firestore';
 import React, { useRef, useState } from 'react';
 import { Button, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { db } from '../firebase/firebaseConfig';
 import type { RootStackParamList } from '../navigation/RootNavigator';
-import { buildQuestionnaireData } from '../utils/onboarding';
+import { buildQuestionnaireData, getAuthErrorMessage } from '../utils/onboarding';
 
 export default function QuestionnaireScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
@@ -29,9 +29,28 @@ export default function QuestionnaireScreen() {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
   const savingRef = useRef(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const [logoutError, setLogoutError] = useState('');
+  const signingOutRef = useRef(false);
+
+  const handleLogout = async () => {
+    if (signingOutRef.current || savingRef.current) return;
+    signingOutRef.current = true;
+    setSigningOut(true);
+    setLogoutError('');
+    try {
+      await signOut(getAuth());
+      // RootNavigator observes the auth change and returns to Login.
+    } catch (error) {
+      setLogoutError(getAuthErrorMessage(error, 'logout'));
+    } finally {
+      signingOutRef.current = false;
+      setSigningOut(false);
+    }
+  };
 
   const handleSubmit = async () => {
-    if (savingRef.current) return;
+    if (savingRef.current || signingOutRef.current) return;
     const user = getAuth().currentUser;
     if (!user) {
       setSaveError('Please sign in again before saving the child profile.');
@@ -73,6 +92,15 @@ export default function QuestionnaireScreen() {
       behavior={Platform.OS === "ios" ? "padding" : undefined}
     >
       <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
+        <View style={styles.logoutRow}>
+          <Button
+            title={signingOut ? 'Signing out…' : 'Log out'}
+            color="#0f4c75"
+            disabled={saving || signingOut}
+            onPress={handleLogout}
+          />
+        </View>
+        {!!logoutError && <Text accessibilityRole="alert" style={styles.error}>{logoutError}</Text>}
         <Text style={styles.title}>Tell us a bit about your child</Text>
 
         <TextInput
@@ -227,6 +255,7 @@ export default function QuestionnaireScreen() {
 
 const styles = StyleSheet.create({
   container: { flexGrow: 1, padding: 24, backgroundColor: '#f0f8ff' },
+  logoutRow: { alignSelf: 'flex-end', marginBottom: 16 },
   title: { fontSize: 20, marginBottom: 16, fontWeight: 'bold' },
   input: {
     borderWidth: 1,
