@@ -1,32 +1,37 @@
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { getAuth, signInWithEmailAndPassword } from 'firebase/auth';
-import React, { useEffect, useState } from 'react';
-import { Alert, Button, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import React, { useRef, useState } from 'react';
+import { Button, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { firebaseApp } from '../firebase/firebaseConfig';
 import type { AuthStackParamList } from '../navigation/RootNavigator';
+import { getAuthErrorMessage } from '../utils/onboarding';
 
 export default function LoginScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<AuthStackParamList>>();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-
-  useEffect(() => {
-    console.log('LoginScreen mounted');
-  }, []);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [error, setError] = useState('');
+  const submitting = useRef(false);
 
   const handleLogin = async () => {
-    console.log('Login button pressed');
+    if (submitting.current) return;
+    if (!email.trim() || !password) {
+      setError('Enter your email and password.');
+      return;
+    }
+    submitting.current = true;
+    setIsSubmitting(true);
+    setError('');
     const auth = getAuth(firebaseApp);
-
     try {
-      const result = await signInWithEmailAndPassword(auth, email, password);
-      console.log('Login successful:', result.user.email);
-      Alert.alert('Welcome', result.user.email ?? 'User');
-      // RootNavigator reacts to the Firebase session and opens the correct flow.
-    } catch (err: any) {
-      console.error('Login failed:', err.message);
-      Alert.alert('Login failed', err.message);
+      await signInWithEmailAndPassword(auth, email.trim(), password);
+    } catch (authError) {
+      setError(getAuthErrorMessage(authError, 'login'));
+    } finally {
+      submitting.current = false;
+      setIsSubmitting(false);
     }
   };
 
@@ -54,7 +59,8 @@ export default function LoginScreen() {
         onChangeText={setPassword}
       />
 
-      <Button title="Log In" onPress={handleLogin} />
+      {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+      <Button title={isSubmitting ? 'Logging in…' : 'Log In'} disabled={isSubmitting} onPress={handleLogin} />
 
       {/* Spacer */}
       <View style={{ height: 24 }} />
@@ -107,6 +113,7 @@ const styles = StyleSheet.create({
     fontWeight: 'bold',
     textAlign: 'center',
   },
+  error: { color: '#922d20', marginBottom: 12 },
   link: {
     marginTop: 16,
     color: '#1e90ff',

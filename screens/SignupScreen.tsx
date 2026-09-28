@@ -1,31 +1,37 @@
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { createUserWithEmailAndPassword, getAuth } from 'firebase/auth';
-import React, { useState } from 'react';
-import { Alert, Button, StyleSheet, Text, TextInput, View } from 'react-native';
+import React, { useRef, useState } from 'react';
+import { Button, StyleSheet, Text, TextInput, View } from 'react-native';
 import { firebaseApp } from '../firebase/firebaseConfig';
 import type { AuthStackParamList } from '../navigation/RootNavigator';
+import { getAuthErrorMessage } from '../utils/onboarding';
 
 export default function SignupScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<AuthStackParamList>>();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [error, setError] = useState('');
+  const submitting = useRef(false);
 
   const handleSignup = async () => {
-    if (!email || !password) {
-      Alert.alert('Missing Info', 'Please enter email and password');
+    if (submitting.current) return;
+    if (!email.trim() || !password) {
+      setError('Enter your email and password.');
       return;
     }
-
+    submitting.current = true;
+    setIsSubmitting(true);
+    setError('');
     try {
       const auth = getAuth(firebaseApp);
-      const result = await createUserWithEmailAndPassword(auth, email, password);
-      console.log('Signup success:', result.user.email);
-      Alert.alert('Account created!', `Welcome ${result.user.email}`);
-      // RootNavigator detects the new Firebase session and starts onboarding.
-    } catch (err: any) {
-      console.error('Signup error:', err.message);
-      Alert.alert('Signup failed', err.message);
+      await createUserWithEmailAndPassword(auth, email.trim(), password);
+    } catch (authError) {
+      setError(getAuthErrorMessage(authError, 'signup'));
+    } finally {
+      submitting.current = false;
+      setIsSubmitting(false);
     }
   };
 
@@ -47,7 +53,8 @@ export default function SignupScreen() {
         value={password}
         onChangeText={setPassword}
       />
-      <Button title="Sign Up" onPress={handleSignup} />
+      {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+      <Button title={isSubmitting ? 'Creating account…' : 'Sign Up'} disabled={isSubmitting} onPress={handleSignup} />
       <Text style={styles.link} onPress={() => navigation.navigate('Login')}>
         Already have an account? Log in
       </Text>
@@ -73,4 +80,5 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     textDecorationLine: 'underline',
   },
+  error: { color: '#922d20', marginBottom: 12 },
 });

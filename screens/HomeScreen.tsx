@@ -1,24 +1,34 @@
 import { getAuth, signOut } from 'firebase/auth';
-import React from 'react';
-import { Alert, Button, StyleSheet, Text, View } from 'react-native';
+import React, { useRef, useState } from 'react';
+import { Button, StyleSheet, Text, View } from 'react-native';
+import { getAuthErrorMessage } from '../utils/onboarding';
 
 export default function HomeScreen() {
+  const [isSigningOut, setIsSigningOut] = useState(false);
+  const [error, setError] = useState('');
+  const signingOut = useRef(false);
   const handleLogout = async () => {
+    if (signingOut.current) return;
+    signingOut.current = true;
+    setIsSigningOut(true);
+    setError('');
     const auth = getAuth();
     try {
       await signOut(auth);
-      Alert.alert('Signed out');
-    } catch (error: any) {
-      console.error('Logout failed:', error.message);
-      Alert.alert('Logout failed', error.message);
+    } catch (authError) {
+      setError(getAuthErrorMessage(authError, 'logout'));
+    } finally {
+      signingOut.current = false;
+      setIsSigningOut(false);
     }
   };
 
   return (
     <View style={styles.container}>
       <Text style={styles.title}>Welcome to Hands</Text>
-      <Text style={styles.subtitle}>You are now logged in 🎉</Text>
-      <Button title="Logout" onPress={handleLogout} color="#e74c3c" />
+      <Text style={styles.subtitle}>You are signed in.</Text>
+      {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+      <Button title={isSigningOut ? 'Signing out…' : 'Logout'} disabled={isSigningOut} onPress={handleLogout} color="#e74c3c" />
     </View>
   );
 }
@@ -42,6 +52,7 @@ const styles = StyleSheet.create({
     color: '#3282b8',
     marginBottom: 30,
   },
+  error: { color: '#922d20', marginBottom: 12 },
   chatButton: {
     backgroundColor: '#0f4c75',
     paddingVertical: 12,

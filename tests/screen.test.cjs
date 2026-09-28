@@ -1,0 +1,159 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const fs = require('node:fs');
+const path = require('node:path');
+const Module = require('node:module');
+const React = require('react');
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+const renderer = require('react-test-renderer');
+const ts = require('typescript');
+
+function loadChatScreen(services) {
+  const file = path.resolve(process.cwd(), 'screens/ChatbotScreen.tsx');
+  const source = fs.readFileSync(file, 'utf8');
+  const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const chatContext = require('../.test-build/chatContext');
+  const chatTurn = require('../.test-build/chatTurn');
+  const fakeNative = {
+    ActivityIndicator: 'ActivityIndicator', FlatList: 'FlatList', KeyboardAvoidingView: 'KeyboardAvoidingView',
+    Text: 'Text', TextInput: 'TextInput', TouchableOpacity: 'TouchableOpacity', View: 'View',
+    Platform: { OS: 'web', select: value => value.default }, StyleSheet: { create: value => value },
+  };
+  const mocks = {
+    'firebase/auth': { getAuth: () => services.auth },
+    'firebase/firestore': services.firestore,
+    'react-native': fakeNative,
+    'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
+    '../firebase/firebaseConfig': { db: {} },
+    '../utils/chatContext': chatContext,
+    '../utils/chatTurn': chatTurn,
+    '../utils/queryGPT': services.queryGPT,
+  };
+  const instance = new Module(file, module);
+  instance.filename = file;
+  instance.paths = Module._nodeModulePaths(path.dirname(file));
+  const previous = Module._load;
+  Module._load = function(request, parent, isMain) {
+    if (Object.hasOwn(mocks, request)) return mocks[request];
+    return previous.call(this, request, parent, isMain);
+  };
+  try {
+    instance._compile(compiled, file);
+    return instance.exports.default;
+  } finally {
+    Module._load = previous;
+  }
+}
+
+function harness(save) {
+  const listeners = { profile: null, messages: null };
+  const auth = { currentUser: { uid: 'user-1' } };
+  let id = 0;
+  const saved = [];
+  const fireMessages = (records = []) => {
+    listeners.messages?.next({
+      docs: records.map(record => ({ id: record.id, metadata: { hasPendingWrites: false }, data: () => record })),
+    });
+  };
+  const firestore = {
+    collection: (...parts) => ({ path: parts.slice(1).join('/') }),
+    doc: (...parts) => parts.length === 1 ? { id: `id-${++id}` } : { id: parts.at(-1), path: parts.slice(1).join('/') },
+    limitToLast: count => ({ count }), orderBy: () => ({}), serverTimestamp: () => 'server-timestamp',
+    query: reference => ({ ...reference, query: true }),
+    onSnapshot: (reference, optionsOrNext, maybeNext, maybeError) => {
+      const type = reference.query ? 'messages' : 'profile';
+      const next = typeof optionsOrNext === 'function' ? optionsOrNext : maybeNext;
+      const error = typeof optionsOrNext === 'function' ? maybeNext : maybeError;
+      listeners[type] = { next, error };
+      if (type === 'profile') next({ data: () => ({ questionnaire: { childAge: '8' } }) });
+      else fireMessages();
+      return () => { if (listeners[type]?.next === next) listeners[type] = null; };
+    },
+    setDoc: async (_ref, message) => { saved.push(message); await save(message); },
+  };
+  return { auth, firestore, listeners, saved, fireMessages };
+}
+
+function sendButton(root) {
+  return root.root.findByProps({ accessibilityLabel: 'Send message' });
+}
+function input(root) {
+  return root.root.findByProps({ accessibilityLabel: 'Message Hands Assistant' });
+}
+function text(root) {
+  return root.root.findAllByType('Text').map(node => node.children.join(' ')).join(' ');
+}
+
+test('screen blocks a new message after failed user save and retries the same message', async () => {
+  let attempts = 0;
+  let aiCalls = 0;
+  const services = harness(async message => {
+    if (message.sender === 'user' && ++attempts === 1) throw new Error('No storage');
+  });
+  const ChatScreen = loadChatScreen({ ...services, queryGPT: { getChatConfiguration: () => ({}), queryGPT: async () => { aiCalls++; return 'A quiet option'; }, ChatRequestError: class extends Error {} } });
+  let root;
+  await renderer.act(async () => { root = renderer.create(React.createElement(ChatScreen)); });
+  await renderer.act(async () => { input(root).props.onChangeText('Hand dryers are hard'); });
+  await renderer.act(async () => { sendButton(root).props.onPress(); });
+  assert.equal(aiCalls, 0);
+  assert.equal(sendButton(root).props.disabled, true);
+  assert.match(text(root), /message could not be saved/);
+  // Find by visible label because React creates a new element per render.
+  const retryButton = root.root.findAllByType('TouchableOpacity').find(node => node.findAllByType('Text').some(label => label.children.includes('Retry message')));
+  assert.ok(retryButton);
+  await renderer.act(async () => { retryButton.props.onPress(); });
+  assert.equal(aiCalls, 1);
+  assert.equal(services.saved.filter(item => item.sender === 'user').length, 2);
+  assert.equal(new Set(services.saved.filter(item => item.sender === 'user').map(item => item.id)).size, 1);
+  assert.equal(sendButton(root).props.disabled, true); // Empty draft after send.
+  await renderer.act(async () => { root.unmount(); });
+});
+
+test('reloading listeners preserves a generated answer and its save retry', async () => {
+  let answerSaves = 0;
+  let aiCalls = 0;
+  const services = harness(async message => {
+    if (message.sender === 'bot' && ++answerSaves === 1) throw new Error('No storage');
+  });
+  const ChatScreen = loadChatScreen({ ...services, queryGPT: { getChatConfiguration: () => ({}), queryGPT: async () => { aiCalls++; return 'Try a quieter space'; }, ChatRequestError: class extends Error {} } });
+  let root;
+  await renderer.act(async () => { root = renderer.create(React.createElement(ChatScreen)); });
+  await renderer.act(async () => { input(root).props.onChangeText('What could help?'); });
+  await renderer.act(async () => { sendButton(root).props.onPress(); });
+  assert.equal(aiCalls, 1);
+  assert.match(text(root), /Retry saving answer/);
+  await renderer.act(async () => { services.listeners.profile.error(new Error('Offline')); });
+  await renderer.act(async () => {
+    const reload = root.root.findAllByType('TouchableOpacity').find(node => node.findAllByType('Text').some(label => label.children.includes('Retry loading')));
+    reload.props.onPress();
+  });
+  assert.match(text(root), /Retry saving answer/);
+  const retry = root.root.findAllByType('TouchableOpacity').find(node => node.findAllByType('Text').some(label => label.children.includes('Retry saving answer')));
+  await renderer.act(async () => { retry.props.onPress(); });
+  assert.equal(aiCalls, 1);
+  assert.equal(answerSaves, 2);
+  await renderer.act(async () => { root.unmount(); });
+});
+
+test('a late confirmed answer clears the retry state without another AI call', async () => {
+  let aiCalls = 0;
+  const services = harness(async message => {
+    if (message.sender === 'bot') throw new Error('Temporary save failure');
+  });
+  const ChatScreen = loadChatScreen({ ...services, queryGPT: {
+    getChatConfiguration: () => ({}),
+    queryGPT: async () => { aiCalls++; return 'A quieter space may help'; },
+    ChatRequestError: class extends Error {},
+  } });
+  let root;
+  await renderer.act(async () => { root = renderer.create(React.createElement(ChatScreen)); });
+  await renderer.act(async () => { input(root).props.onChangeText('What could help?'); });
+  await renderer.act(async () => { sendButton(root).props.onPress(); });
+  assert.match(text(root), /Retry saving answer/);
+  await renderer.act(async () => { services.fireMessages(services.saved); });
+  assert.doesNotMatch(text(root), /Retry saving answer/);
+  await renderer.act(async () => { input(root).props.onChangeText('Another question'); });
+  assert.equal(sendButton(root).props.disabled, false);
+  assert.equal(aiCalls, 1);
+  await renderer.act(async () => { root.unmount(); });
+});

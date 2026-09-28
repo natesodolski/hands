@@ -1,14 +1,15 @@
 import { NavigationContainer } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
-import { getAuth, onAuthStateChanged, type User } from 'firebase/auth';
+import { getAuth, onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { doc, getDoc } from 'firebase/firestore';
 import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Button, StyleSheet, Text, View } from 'react-native';
 
 import { db, firebaseApp } from '../firebase/firebaseConfig';
 import LoginScreen from '../screens/LoginScreen';
 import QuestionnaireScreen from '../screens/QuestionnaireScreen';
 import SignupScreen from '../screens/SignupScreen';
+import { createOnboardingLoader, getAuthErrorMessage, type OnboardingState } from '../utils/onboarding';
 import BottomTabs from './BottomTabs';
 
 export type AuthStackParamList = {
@@ -47,35 +48,28 @@ function AppNavigator({ hasQuestionnaire }: { hasQuestionnaire: boolean }) {
 }
 
 export default function RootNavigator() {
-  const [user, setUser] = useState<User | null>(null);
-  const [hasQuestionnaire, setHasQuestionnaire] = useState(false);
-  const [isLoading, setIsLoading] = useState(true);
+  const [session, setSession] = useState<OnboardingState<User>>({ status: 'loading' });
+  const [attempt, setAttempt] = useState(0);
+  const [signingOut, setSigningOut] = useState(false);
+  const [logoutError, setLogoutError] = useState('');
 
   useEffect(() => {
     const auth = getAuth(firebaseApp);
 
-    return onAuthStateChanged(auth, async nextUser => {
-      setUser(nextUser);
-
-      if (!nextUser) {
-        setHasQuestionnaire(false);
-        setIsLoading(false);
-        return;
-      }
-
-      try {
-        const snapshot = await getDoc(doc(db, 'users', nextUser.uid));
-        setHasQuestionnaire(Boolean(snapshot.data()?.questionnaire));
-      } catch (error) {
-        console.error('Unable to check onboarding status:', error);
-        setHasQuestionnaire(false);
-      } finally {
-        setIsLoading(false);
-      }
+    const loader = createOnboardingLoader<User>(async nextUser => {
+      const snapshot = await getDoc(doc(db, 'users', nextUser.uid));
+      return snapshot.data()?.questionnaire;
+    }, setSession);
+    const unsubscribe = onAuthStateChanged(auth, nextUser => {
+      void loader.load(nextUser);
     });
-  }, []);
+    return () => {
+      loader.dispose();
+      unsubscribe();
+    };
+  }, [attempt]);
 
-  if (isLoading) {
+  if (session.status === 'loading') {
     return (
       <View style={styles.loadingContainer}>
         <ActivityIndicator size="large" color="#0f4c75" />
@@ -83,9 +77,34 @@ export default function RootNavigator() {
     );
   }
 
+  if (session.status === 'error') {
+    return (
+      <View style={styles.loadingContainer}>
+        <Text style={styles.error} accessibilityRole="alert">{session.message}</Text>
+        <Button title="Retry" disabled={signingOut} onPress={() => {
+          setSession({ status: 'loading' });
+          setLogoutError('');
+          setAttempt(value => value + 1);
+        }} />
+        <Button title={signingOut ? 'Signing out...' : 'Sign out'} disabled={signingOut} onPress={async () => {
+          setSigningOut(true);
+          setLogoutError('');
+          try {
+            await signOut(getAuth(firebaseApp));
+          } catch (error) {
+            setLogoutError(getAuthErrorMessage(error, 'logout'));
+          } finally {
+            setSigningOut(false);
+          }
+        }} />
+        {!!logoutError && <Text style={styles.error} accessibilityRole="alert">{logoutError}</Text>}
+      </View>
+    );
+  }
+
   return (
     <NavigationContainer>
-      {user ? <AppNavigator hasQuestionnaire={hasQuestionnaire} /> : <AuthNavigator />}
+      {session.status === 'ready' ? <AppNavigator key={session.user.uid} hasQuestionnaire={session.hasQuestionnaire} /> : <AuthNavigator />}
     </NavigationContainer>
   );
 }
@@ -96,5 +115,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: '#eaf6f6',
+    padding: 24,
   },
+  error: { color: '#a12828', marginBottom: 16, textAlign: 'center' },
 });

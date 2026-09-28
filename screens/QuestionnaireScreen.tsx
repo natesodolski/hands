@@ -2,10 +2,11 @@ import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { getAuth } from 'firebase/auth';
 import { doc, setDoc } from 'firebase/firestore';
-import React, { useState } from 'react';
-import { Alert, Button, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import React, { useRef, useState } from 'react';
+import { Button, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { db } from '../firebase/firebaseConfig';
 import type { RootStackParamList } from '../navigation/RootNavigator';
+import { buildQuestionnaireData } from '../utils/onboarding';
 
 export default function QuestionnaireScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
@@ -25,38 +26,32 @@ export default function QuestionnaireScreen() {
   const [medicalIssues, setMedicalIssues] = useState<null | boolean>(null);
   const [medicalIssuesDetails, setMedicalIssuesDetails] = useState('');
   const [sleepingPatterns, setSleepingPatterns] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
+  const savingRef = useRef(false);
 
   const handleSubmit = async () => {
+    if (savingRef.current) return;
     const user = getAuth().currentUser;
-    
     if (!user) {
-      Alert.alert('Error', 'User not logged in');
+      setSaveError('Please sign in again before saving the child profile.');
       return;
     }
-
-    const data = {
-      childAge,
-      sensoryDetails: hasSensoryIssues ? sensoryDetails : null,
-      diagnosisAge,
-      quirkyBehaviors,
-      hygiene,
-      medicalIssues: medicalIssues ? medicalIssuesDetails : null,
-      verbal: verbal ? verbalDetails : null,
-      sleepingPatterns,
-      behavior: behavior ? behaviorDetails : null,
-      medication: medication ? medicationDetails : null,
-      timestamp: new Date(),
-    };
+    savingRef.current = true;
+    setSaving(true);
+    setSaveError('');
+    const data = buildQuestionnaireData({ childAge, diagnosisAge, quirkyBehaviors, hygiene, hasSensoryIssues, sensoryDetails, verbal, verbalDetails, medication, medicationDetails, behavior, behaviorDetails, medicalIssues, medicalIssuesDetails, sleepingPatterns });
 
     try {
       await setDoc(doc(db, 'users', user.uid), {
-        questionnaire: data,
-      }); 
-      Alert.alert('Thank you!', 'Your info has been saved.');
-      navigation.replace('MainTabs'); 
-    } catch (err: any) {
-      console.error('Error saving questionnaire:', err.message);
-      Alert.alert('Save failed', err.message);
+        questionnaire: { ...data, timestamp: new Date() },
+      }, { merge: true });
+      navigation.replace('MainTabs');
+    } catch {
+      setSaveError('Could not save the child profile. Check your connection and try again.');
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
     }
   };
 
@@ -209,14 +204,12 @@ export default function QuestionnaireScreen() {
             label="No"
           />
         </View>
-        {medicalIssues === false && (
-          <TextInput
-            style={styles.input}
-            placeholder="Are there any other medical issues your child has?"
-            value={medicalIssuesDetails}
-            onChangeText={setMedicalIssuesDetails}
-          />
-        )}
+        <TextInput
+          style={styles.input}
+          placeholder="Are there any other medical issues your child has?"
+          value={medicalIssuesDetails}
+          onChangeText={setMedicalIssuesDetails}
+        />
 
         <TextInput
           style={styles.input}
@@ -225,7 +218,8 @@ export default function QuestionnaireScreen() {
           onChangeText={setHygiene}
         />
 
-        <Button title="Submit" onPress={handleSubmit} />
+        {!!saveError && <Text accessibilityRole="alert" style={styles.error}>{saveError}</Text>}
+        <Button title={saving ? 'Saving…' : 'Submit'} disabled={saving} onPress={handleSubmit} />
       </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -264,6 +258,7 @@ const styles = StyleSheet.create({
     color: '#222',
     fontWeight: 'bold',
   },
+  error: { color: '#922d20', marginBottom: 12 },
   choiceRow: {
     flexDirection: 'row',
     marginBottom: 16,
