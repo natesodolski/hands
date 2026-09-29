@@ -1,5 +1,7 @@
 export type QuestionnaireDraft = {
   childAge: string;
+  height: string;
+  weight: string;
   diagnosisAge: string;
   quirkyBehaviors: string;
   hygiene: string;
@@ -26,6 +28,8 @@ export function buildQuestionnaireData(draft: QuestionnaireDraft) {
   const epilepsy = draft.medicalIssues === null ? '' : `Epilepsy: ${draft.medicalIssues ? 'Yes' : 'No'}.`;
   return {
     childAge: draft.childAge.trim(),
+    height: draft.height.trim(),
+    weight: draft.weight.trim(),
     diagnosisAge: draft.diagnosisAge.trim(),
     quirkyBehaviors: draft.quirkyBehaviors.trim(),
     hygiene: draft.hygiene.trim(),

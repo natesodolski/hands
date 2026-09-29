@@ -37,7 +37,7 @@ function dependencies(overrides = {}) {
 
 test('follow-up request includes chronological user/assistant history and every actual questionnaire field', () => {
   const profile = {
-    childAge: '8', diagnosisAge: '4', sensoryDetails: 'Hand dryers', verbal: 'Uses AAC',
+    childAge: '8', height: '120 cm', weight: '25 kg', diagnosisAge: '4', sensoryDetails: 'Hand dryers', verbal: 'Uses AAC',
     medication: 'Parent-reported medication', sleepingPatterns: 'Wakes at night',
     quirkyBehaviors: 'Rocking', behavior: 'Transitions are hard', medicalIssues: 'Migraines', hygiene: 'Toothbrushing',
   };

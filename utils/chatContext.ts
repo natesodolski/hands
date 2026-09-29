@@ -7,7 +7,7 @@ export type ChatMessage = {
 };
 
 export type ChildProfile = Partial<Record<
-  'childAge' | 'diagnosisAge' | 'sensoryDetails' | 'verbal' | 'medication' |
+  'childAge' | 'height' | 'weight' | 'diagnosisAge' | 'sensoryDetails' | 'verbal' | 'medication' |
   'sleepingPatterns' | 'quirkyBehaviors' | 'behavior' | 'medicalIssues' |
   'hygiene' | 'challenges' | 'goals', string
 >>;
@@ -18,6 +18,8 @@ export const MAX_HISTORY_CHARACTERS = 16000;
 
 const profileLabels: Record<keyof ChildProfile, string> = {
   childAge: 'Child age',
+  height: 'Child height',
+  weight: 'Child weight',
   diagnosisAge: 'Age at diagnosis',
   sensoryDetails: 'Sensory sensitivities',
   verbal: 'Communication needs',

@@ -12,6 +12,8 @@ export default function QuestionnaireScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
 
   const [childAge, setChildAge] = useState('');
+  const [height, setHeight] = useState('');
+  const [weight, setWeight] = useState('');
   const [diagnosisAge, setDiagnosisAge] = useState('');
   const [quirkyBehaviors, setQuirkyBehaviors] = useState('');
   const [hygiene, setHygiene] = useState('');
@@ -59,7 +61,7 @@ export default function QuestionnaireScreen() {
     savingRef.current = true;
     setSaving(true);
     setSaveError('');
-    const data = buildQuestionnaireData({ childAge, diagnosisAge, quirkyBehaviors, hygiene, hasSensoryIssues, sensoryDetails, verbal, verbalDetails, medication, medicationDetails, behavior, behaviorDetails, medicalIssues, medicalIssuesDetails, sleepingPatterns });
+    const data = buildQuestionnaireData({ childAge, height, weight, diagnosisAge, quirkyBehaviors, hygiene, hasSensoryIssues, sensoryDetails, verbal, verbalDetails, medication, medicationDetails, behavior, behaviorDetails, medicalIssues, medicalIssuesDetails, sleepingPatterns });
 
     try {
       await setDoc(doc(db, 'users', user.uid), {
@@ -108,6 +110,22 @@ export default function QuestionnaireScreen() {
           placeholder="How old is your child?"
           value={childAge}
           onChangeText={setChildAge}
+        />
+
+        <Text style={styles.title}>What is your child&apos;s height and weight? (optional)</Text>
+        <TextInput
+          style={styles.input}
+          placeholder="Height (e.g., 120 cm or 4 ft)"
+          accessibilityLabel="Child's height, including units"
+          value={height}
+          onChangeText={setHeight}
+        />
+        <TextInput
+          style={styles.input}
+          placeholder="Weight (e.g., 25 kg or 55 lb)"
+          accessibilityLabel="Child's weight, including units"
+          value={weight}
+          onChangeText={setWeight}
         />
         
         <TextInput

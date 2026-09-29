@@ -4,7 +4,7 @@ const { buildQuestionnaireData, createOnboardingLoader, getAuthErrorMessage } = 
 
 function draft(overrides = {}) {
   return {
-    childAge: ' 8 ', diagnosisAge: ' 4 ', quirkyBehaviors: ' Rocking ', hygiene: ' Toothbrushing ',
+    childAge: ' 8 ', height: ' 120 cm ', weight: ' 25 kg ', diagnosisAge: ' 4 ', quirkyBehaviors: ' Rocking ', hygiene: ' Toothbrushing ',
     hasSensoryIssues: null, sensoryDetails: '', verbal: null, verbalDetails: '',
     medication: null, medicationDetails: '', behavior: null, behaviorDetails: '',
     medicalIssues: null, medicalIssuesDetails: '', sleepingPatterns: ' Wakes often ', ...overrides,
@@ -38,10 +38,15 @@ test('questionnaire keeps epilepsy response and other medical details together',
 test('questionnaire keeps plain-text answers and meaningful Yes without entered details', () => {
   const result = buildQuestionnaireData(draft({ verbal: true, medication: true, behavior: true, hasSensoryIssues: true }));
   assert.equal(result.childAge, '8');
+  assert.equal(result.height, '120 cm');
+  assert.equal(result.weight, '25 kg');
   assert.equal(result.diagnosisAge, '4');
   assert.equal(result.sleepingPatterns, 'Wakes often');
   assert.equal(result.quirkyBehaviors, 'Rocking');
   assert.equal(result.hygiene, 'Toothbrushing');
+  const omittedMeasurements = buildQuestionnaireData(draft({ height: '', weight: '' }));
+  assert.equal(omittedMeasurements.height, '');
+  assert.equal(omittedMeasurements.weight, '');
   assert.match(result.sensoryDetails, /reported/);
   assert.match(result.verbal, /reported/);
   assert.match(result.medication, /reported/);
