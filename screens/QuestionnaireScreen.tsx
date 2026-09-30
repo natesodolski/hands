@@ -1,313 +1,221 @@
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { getAuth, signOut } from 'firebase/auth';
-import { doc, setDoc } from 'firebase/firestore';
-import React, { useRef, useState } from 'react';
-import { Button, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
-import { db } from '../firebase/firebaseConfig';
+import { getAuth } from 'firebase/auth';
+import { doc, getDoc, setDoc } from 'firebase/firestore';
+import React, { useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+
+import AppButton from '../components/AppButton';
+import AppInput from '../components/AppInput';
+import SectionCard from '../components/SectionCard';
+import YesNoQuestion from '../components/YesNoQuestion';
+import { db, firebaseApp } from '../firebase/firebaseConfig';
 import type { RootStackParamList } from '../navigation/RootNavigator';
-import { buildQuestionnaireData, getAuthErrorMessage } from '../utils/onboarding';
+import { colors, spacing, type } from '../theme';
+import { buildQuestionnaireData, type QuestionnaireDraft } from '../utils/onboarding';
+import { draftFromQuestionnaire, emptyQuestionnaireDraft } from '../utils/questionnaireDraft';
+
+const steps = ['About your child', 'Communication and senses', 'Daily life', 'Health', 'Review'];
+
+function ReviewRow({ label, value }: { label: string; value: string }) {
+  return <View style={styles.reviewRow}><Text style={styles.reviewLabel}>{label}</Text><Text style={styles.reviewValue}>{value.trim() || 'Not provided'}</Text></View>;
+}
+
+function yesNo(value: boolean | null) { return value === null ? 'Not answered' : value ? 'Yes' : 'No'; }
 
 export default function QuestionnaireScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
-
-  const [childAge, setChildAge] = useState('');
-  const [height, setHeight] = useState('');
-  const [weight, setWeight] = useState('');
-  const [diagnosisAge, setDiagnosisAge] = useState('');
-  const [quirkyBehaviors, setQuirkyBehaviors] = useState('');
-  const [hygiene, setHygiene] = useState('');
-  const [hasSensoryIssues, setHasSensoryIssues] = useState<null | boolean>(null);
-  const [sensoryDetails, setSensoryDetails] = useState('');
-  const [verbal, setVerbal] = useState<null | boolean>(null);
-  const [verbalDetails, setVerbalDetails] = useState('');
-  const [medication, setMedication] = useState<null | boolean>(null);
-  const [medicationDetails, setMedicationDetails] = useState('');
-  const [behavior, setBehavior] = useState<null | boolean>(null);
-  const [behaviorDetails, setBehaviorDetails] = useState('');
-  const [medicalIssues, setMedicalIssues] = useState<null | boolean>(null);
-  const [medicalIssuesDetails, setMedicalIssuesDetails] = useState('');
-  const [sleepingPatterns, setSleepingPatterns] = useState('');
+  const uid = getAuth(firebaseApp).currentUser?.uid;
+  const [draft, setDraft] = useState<QuestionnaireDraft>({ ...emptyQuestionnaireDraft });
+  const [step, setStep] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [reload, setReload] = useState(0);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
+  const [saved, setSaved] = useState(false);
   const savingRef = useRef(false);
-  const [signingOut, setSigningOut] = useState(false);
-  const [logoutError, setLogoutError] = useState('');
-  const signingOutRef = useRef(false);
+  const scrollRef = useRef<ScrollView>(null);
 
-  const handleLogout = async () => {
-    if (signingOutRef.current || savingRef.current) return;
-    signingOutRef.current = true;
-    setSigningOut(true);
-    setLogoutError('');
-    try {
-      await signOut(getAuth());
-      // RootNavigator observes the auth change and returns to Login.
-    } catch (error) {
-      setLogoutError(getAuthErrorMessage(error, 'logout'));
-    } finally {
-      signingOutRef.current = false;
-      setSigningOut(false);
-    }
+  useEffect(() => {
+    let active = true;
+    if (!uid) { setLoading(false); setLoadError('Please sign in again before editing the child profile.'); return; }
+    setLoading(true);
+    setLoadError('');
+    getDoc(doc(db, 'users', uid)).then(snapshot => {
+      if (active) { setDraft(draftFromQuestionnaire(snapshot.data()?.questionnaire)); setLoading(false); }
+    }).catch(() => {
+      if (active) { setLoadError('We could not load the saved profile. Check your connection and retry before editing.'); setLoading(false); }
+    });
+    return () => { active = false; };
+  }, [uid, reload]);
+
+  useEffect(() => { scrollRef.current?.scrollTo({ y: 0, animated: false }); }, [step]);
+
+  const update = (field: keyof QuestionnaireDraft, value: string | boolean | null) => {
+    setDraft(previous => ({ ...previous, [field]: value }));
+    setSaveError('');
   };
 
   const handleSubmit = async () => {
-    if (savingRef.current || signingOutRef.current) return;
-    const user = getAuth().currentUser;
-    if (!user) {
-      setSaveError('Please sign in again before saving the child profile.');
-      return;
-    }
+    if (savingRef.current) return;
+    const user = getAuth(firebaseApp).currentUser;
+    if (!user) { setSaveError('Please sign in again before saving the child profile.'); return; }
     savingRef.current = true;
     setSaving(true);
     setSaveError('');
-    const data = buildQuestionnaireData({ childAge, height, weight, diagnosisAge, quirkyBehaviors, hygiene, hasSensoryIssues, sensoryDetails, verbal, verbalDetails, medication, medicationDetails, behavior, behaviorDetails, medicalIssues, medicalIssuesDetails, sleepingPatterns });
-
     try {
-      await setDoc(doc(db, 'users', user.uid), {
-        questionnaire: { ...data, timestamp: new Date() },
-      }, { merge: true });
-      navigation.replace('MainTabs');
+      const data = buildQuestionnaireData(draft);
+      await setDoc(doc(db, 'users', user.uid), { questionnaire: { ...data, timestamp: new Date() } }, { merge: true });
+      setSaved(true);
     } catch {
-      setSaveError('Could not save the child profile. Check your connection and try again.');
+      setSaveError('Could not save the child profile. Check your connection and try again. Your answers are still here.');
     } finally {
       savingRef.current = false;
       setSaving(false);
     }
   };
 
-  const YesNoButton = ({ value, onPress, label }: { value: boolean; onPress: () => void; label: string }) => (
-    <TouchableOpacity
-      style={[
-        styles.choiceButton,
-        value ? styles.choiceSelectedYes : styles.choiceNotSelected,
-      ]}
-      onPress={onPress}
-    >
-      <Text style={styles.choiceText}>{label}</Text>
-    </TouchableOpacity>
-  );
-  
+  const renderStep = () => {
+    switch (step) {
+      case 0: return (
+        <SectionCard title="About your child">
+          <AppInput label="Child's age" placeholder="Enter age" value={draft.childAge} onChangeText={value => update('childAge', value)} keyboardType="numeric" />
+          <AppInput label="Height (optional)" placeholder="For example, 120 cm or 4 ft" value={draft.height} onChangeText={value => update('height', value)} />
+          <AppInput label="Weight (optional)" placeholder="For example, 25 kg or 55 lb" value={draft.weight} onChangeText={value => update('weight', value)} />
+          <AppInput label="Age at diagnosis, if applicable" placeholder="Enter age" value={draft.diagnosisAge} onChangeText={value => update('diagnosisAge', value)} keyboardType="numeric" />
+        </SectionCard>
+      );
+      case 1: return (
+        <SectionCard title="Communication and senses">
+          <YesNoQuestion label="Does your child have sensory sensitivities?" value={draft.hasSensoryIssues} onChange={value => update('hasSensoryIssues', value)} />
+          {draft.hasSensoryIssues && <AppInput label="Sensory details" hint="For example, sounds, lights, or textures." placeholder="What would be helpful to know?" value={draft.sensoryDetails} onChangeText={value => update('sensoryDetails', value)} multiline style={styles.longInput} />}
+          <YesNoQuestion label="Does your child experience difficulties with spoken communication?" value={draft.verbal} onChange={value => update('verbal', value)} />
+          {draft.verbal && <AppInput label="Communication details" placeholder="How does your child communicate?" value={draft.verbalDetails} onChangeText={value => update('verbalDetails', value)} multiline style={styles.longInput} />}
+          <AppInput label="Stims or repetitive behaviors you would like us to know about" placeholder="Share what feels helpful" value={draft.quirkyBehaviors} onChangeText={value => update('quirkyBehaviors', value)} multiline style={styles.longInput} />
+        </SectionCard>
+      );
+      case 2: return (
+        <SectionCard title="Daily life">
+          <AppInput label="Sleep patterns" placeholder="What are nights and rest like?" value={draft.sleepingPatterns} onChangeText={value => update('sleepingPatterns', value)} multiline style={styles.longInput} />
+          <YesNoQuestion label="Does your child experience difficulties with emotional regulation or impulse control?" value={draft.behavior} onChange={value => update('behavior', value)} />
+          {draft.behavior && <AppInput label="Regulation details" placeholder="What situations or supports would be helpful to know about?" value={draft.behaviorDetails} onChangeText={value => update('behaviorDetails', value)} multiline style={styles.longInput} />}
+          <AppInput label="Hygiene and daily care" placeholder="Is there anything helpful to know?" value={draft.hygiene} onChangeText={value => update('hygiene', value)} multiline style={styles.longInput} />
+        </SectionCard>
+      );
+      case 3: return (
+        <SectionCard title="Health">
+          <YesNoQuestion label="Does your child take medication?" value={draft.medication} onChange={value => update('medication', value)} />
+          {draft.medication && <AppInput label="Medication details" placeholder="Share what feels relevant" value={draft.medicationDetails} onChangeText={value => update('medicationDetails', value)} multiline style={styles.longInput} />}
+          <YesNoQuestion label="Does your child have epilepsy?" value={draft.medicalIssues} onChange={value => update('medicalIssues', value)} />
+          <AppInput label="Other medical information" placeholder="Share any other information you would like us to know" value={draft.medicalIssuesDetails} onChangeText={value => update('medicalIssuesDetails', value)} multiline style={styles.longInput} />
+        </SectionCard>
+      );
+      default: return (
+        <>
+          <SectionCard title="Review your answers">
+            <Text style={styles.reviewIntro}>Check what you have shared. You can go back to make changes before saving.</Text>
+            <ReviewRow label="Child's age" value={draft.childAge} />
+            <ReviewRow label="Height" value={draft.height} />
+            <ReviewRow label="Weight" value={draft.weight} />
+            <ReviewRow label="Age at diagnosis" value={draft.diagnosisAge} />
+            <ReviewRow label="Sensory sensitivities" value={yesNo(draft.hasSensoryIssues)} />
+            {draft.hasSensoryIssues && <ReviewRow label="Sensory details" value={draft.sensoryDetails} />}
+            <ReviewRow label="Spoken communication difficulties" value={yesNo(draft.verbal)} />
+            {draft.verbal && <ReviewRow label="Communication details" value={draft.verbalDetails} />}
+            <ReviewRow label="Stims or repetitive behaviors" value={draft.quirkyBehaviors} />
+            <ReviewRow label="Sleep patterns" value={draft.sleepingPatterns} />
+            <ReviewRow label="Regulation difficulties" value={yesNo(draft.behavior)} />
+            {draft.behavior && <ReviewRow label="Regulation details" value={draft.behaviorDetails} />}
+            <ReviewRow label="Hygiene and daily care" value={draft.hygiene} />
+            <ReviewRow label="Takes medication" value={yesNo(draft.medication)} />
+            {draft.medication && <ReviewRow label="Medication details" value={draft.medicationDetails} />}
+            <ReviewRow label="Epilepsy" value={yesNo(draft.medicalIssues)} />
+            <ReviewRow label="Other medical information" value={draft.medicalIssuesDetails} />
+          </SectionCard>
+        </>
+      );
+    }
+  };
+
+  if (saved) {
+    return (
+      <SafeAreaView style={styles.safeArea} edges={['bottom']}>
+        <View style={styles.center}>
+          <View style={styles.successCard}>
+            <Text accessibilityRole="header" style={styles.title}>Child profile saved</Text>
+            <Text style={styles.subtitle}>Your answers are saved to your account. You can return to update them whenever you need to.</Text>
+            <AppButton label="Return home" onPress={() => navigation.goBack()} />
+          </View>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  if (loading || loadError) {
+    return (
+      <SafeAreaView style={styles.safeArea} edges={['bottom']}>
+        <View style={styles.center}>
+          {loading ? <><ActivityIndicator size="large" color={colors.primary} /><Text style={styles.subtitle}>Loading your child profile…</Text></> : (
+            <View style={styles.successCard}>
+              <Text accessibilityRole="alert" style={styles.error}>{loadError}</Text>
+              <AppButton label="Retry loading" onPress={() => setReload(value => value + 1)} style={styles.retryAction} />
+              <AppButton label="Return home" variant="text" onPress={() => navigation.goBack()} />
+            </View>
+          )}
+        </View>
+      </SafeAreaView>
+    );
+  }
+
   return (
-    <KeyboardAvoidingView 
-      style={{ flex: 1 }} 
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
-    >
-      <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
-        <View style={styles.logoutRow}>
-          <Button
-            title={signingOut ? 'Signing out…' : 'Log out'}
-            color="#0f4c75"
-            disabled={saving || signingOut}
-            onPress={handleLogout}
-          />
-        </View>
-        {!!logoutError && <Text accessibilityRole="alert" style={styles.error}>{logoutError}</Text>}
-        <Text style={styles.title}>Tell us a bit about your child</Text>
-
-        <TextInput
-          style={styles.input}
-          placeholder="How old is your child?"
-          value={childAge}
-          onChangeText={setChildAge}
-        />
-
-        <Text style={styles.title}>What is your child&apos;s height and weight? (optional)</Text>
-        <TextInput
-          style={styles.input}
-          placeholder="Height (e.g., 120 cm or 4 ft)"
-          accessibilityLabel="Child's height, including units"
-          value={height}
-          onChangeText={setHeight}
-        />
-        <TextInput
-          style={styles.input}
-          placeholder="Weight (e.g., 25 kg or 55 lb)"
-          accessibilityLabel="Child's weight, including units"
-          value={weight}
-          onChangeText={setWeight}
-        />
-        
-        <TextInput
-          style={styles.input}
-          placeholder="At what age was your child diagnosed?"
-          value={diagnosisAge}
-          onChangeText={setDiagnosisAge}
-        />
-
-        <Text style={styles.title}>Does your child have sensory sensitivities?</Text>
-        <View style={styles.choiceRow}>
-          <YesNoButton
-            value={hasSensoryIssues === true}
-            onPress={() => setHasSensoryIssues(true)}
-            label="Yes"
-          />
-          <YesNoButton
-            value={hasSensoryIssues === false}
-            onPress={() => setHasSensoryIssues(false)}
-            label="No"
-          />
-        </View>
-        {hasSensoryIssues && (
-          <TextInput
-            style={styles.input}
-            placeholder="Please describe the sensitivities (e.g., sound, light, texture, etc.)"
-            value={sensoryDetails}
-            onChangeText={setSensoryDetails}
-          />
-        )}
-
-        <Text style={styles.title}>Does your child have verbal communication difficulties?</Text>
-        <View style={styles.choiceRow}>
-          <YesNoButton
-            value={verbal === true}
-            onPress={() => setVerbal(true)}
-            label="Yes"
-          />
-          <YesNoButton
-            value={verbal === false}
-            onPress={() => setVerbal(false)}
-            label="No"
-          />
-        </View>
-        {verbal && (
-          <TextInput
-            style={styles.input}
-            placeholder="Describe your child's verbal challenges and how they communicate."
-            value={verbalDetails}
-            onChangeText={setVerbalDetails}
-          />
-        )}
-
-        <Text style={styles.title}>Is your child on any medication?</Text>
-        <View style={styles.choiceRow}>
-          <YesNoButton
-            value={medication === true}
-            onPress={() => setMedication(true)}
-            label="Yes"
-          />
-          <YesNoButton
-            value={medication === false}
-            onPress={() => setMedication(false)}
-            label="No"
-          />
-        </View>
-        {medication && (
-          <TextInput
-            style={styles.input}
-            placeholder="If yes, please describe your child's medication."
-            value={medicationDetails}
-            onChangeText={setMedicationDetails}
-          />
-        )}
-
-        <TextInput
-          style={styles.input}
-          placeholder="How are your child's sleeping patterns? Are they consistent?"
-          value={sleepingPatterns}
-          onChangeText={setSleepingPatterns}
-        />
-
-        <TextInput
-          style={styles.input}
-          placeholder="Any notable stims? Describe in detail."
-          value={quirkyBehaviors}
-          onChangeText={setQuirkyBehaviors}
-        />
-
-        <Text style={styles.title}>Does your child experience difficulties with emotional regulation or impulse control?</Text>
-        <View style={styles.choiceRow}>
-          <YesNoButton
-            value={behavior === true}
-            onPress={() => setBehavior(true)}
-            label="Yes"
-          />
-          <YesNoButton
-            value={behavior === false}
-            onPress={() => setBehavior(false)}
-            label="No"
-          />
-        </View>
-        {behavior && (
-          <TextInput
-            style={styles.input}
-            placeholder="If yes, please explain. Do they have episodes? Do they follow instructions?"
-            value={behaviorDetails}
-            onChangeText={setBehaviorDetails}
-          />
-        )}
-
-        <Text style={styles.title}>Does your child have epilepsy?</Text>
-        <View style={styles.choiceRow}>
-          <YesNoButton
-            value={medicalIssues === true}
-            onPress={() => setMedicalIssues(true)}
-            label="Yes"
-          />
-          <YesNoButton
-            value={medicalIssues === false}
-            onPress={() => setMedicalIssues(false)}
-            label="No"
-          />
-        </View>
-        <TextInput
-          style={styles.input}
-          placeholder="Are there any other medical issues your child has?"
-          value={medicalIssuesDetails}
-          onChangeText={setMedicalIssuesDetails}
-        />
-
-        <TextInput
-          style={styles.input}
-          placeholder="How is your child's hygiene? Any trouble with shower/deodorant?"
-          value={hygiene}
-          onChangeText={setHygiene}
-        />
-
-        {!!saveError && <Text accessibilityRole="alert" style={styles.error}>{saveError}</Text>}
-        <Button title={saving ? 'Saving…' : 'Submit'} disabled={saving} onPress={handleSubmit} />
-      </ScrollView>
-    </KeyboardAvoidingView>
+    <SafeAreaView style={styles.safeArea} edges={['bottom']}>
+      <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <ScrollView ref={scrollRef} contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+          <View style={styles.content}>
+            <Text style={styles.eyebrow}>CHILD PROFILE</Text>
+            <Text style={styles.title}>Tell us about your child</Text>
+            <Text style={styles.subtitle}>Share only what feels useful. Every question is optional, and you can update your answers later.</Text>
+            <View accessibilityRole="progressbar" accessibilityLabel="Questionnaire progress" accessibilityValue={{ min: 1, max: steps.length, now: step + 1 }} style={styles.progressRow}>
+              {steps.map((name, index) => <View key={name} style={[styles.progressSegment, index <= step && styles.progressComplete]} />)}
+            </View>
+            <Text style={styles.stepLabel}>Step {step + 1} of {steps.length} · {steps[step]}</Text>
+            {renderStep()}
+            {!!saveError && <View style={styles.errorBox}><Text accessibilityRole="alert" style={styles.error}>{saveError}</Text></View>}
+            <View style={styles.actions}>
+              {step > 0 && <AppButton label="Back" variant="secondary" disabled={saving} onPress={() => setStep(value => value - 1)} style={styles.action} />}
+              <AppButton label={step === steps.length - 1 ? 'Save profile' : 'Continue'} loading={saving} onPress={() => step === steps.length - 1 ? void handleSubmit() : setStep(value => value + 1)} style={styles.action} />
+            </View>
+          </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flexGrow: 1, padding: 24, backgroundColor: '#f0f8ff' },
-  logoutRow: { alignSelf: 'flex-end', marginBottom: 16 },
-  title: { fontSize: 20, marginBottom: 16, fontWeight: 'bold' },
-  input: {
-    borderWidth: 1,
-    borderColor: '#aaa',
-    padding: 12,
-    borderRadius: 6,
-    marginBottom: 16,
-    backgroundColor: '#fff',
-  },
-  choiceButton: {
-    flex: 1,
-    padding: 12,
-    margin: 4,
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: '#aaa',
-    alignItems: 'center',
-    backgroundColor: '#f9f9f9',
-  },
-  choiceSelectedYes: {
-    backgroundColor: '#4caf50',
-    borderColor: '#388e3c',
-  },
-  choiceNotSelected: {
-    backgroundColor: '#f9f9f9',
-    borderColor: '#aaa',
-  },
-  choiceText: {
-    color: '#222',
-    fontWeight: 'bold',
-  },
-  error: { color: '#922d20', marginBottom: 12 },
-  choiceRow: {
-    flexDirection: 'row',
-    marginBottom: 16,
-  },
+  safeArea: { flex: 1, backgroundColor: colors.background },
+  flex: { flex: 1 },
+  scroll: { flexGrow: 1, alignItems: 'center', paddingHorizontal: spacing.xl, paddingTop: spacing.xxl, paddingBottom: spacing.xxxl },
+  content: { width: '100%', maxWidth: 760 },
+  eyebrow: { ...type.small, fontWeight: '700', color: colors.primary, letterSpacing: 1.2, marginBottom: spacing.sm },
+  title: { ...type.title, color: colors.text, marginBottom: spacing.sm },
+  subtitle: { ...type.body, color: colors.muted, marginBottom: spacing.xl },
+  progressRow: { flexDirection: 'row', gap: spacing.sm, marginBottom: spacing.sm },
+  progressSegment: { flex: 1, height: 7, borderRadius: 7, backgroundColor: colors.border },
+  progressComplete: { backgroundColor: colors.primary },
+  stepLabel: { ...type.small, color: colors.muted, marginBottom: spacing.xl },
+  longInput: { minHeight: 92, textAlignVertical: 'top' },
+  actions: { flexDirection: 'row', justifyContent: 'flex-end', gap: spacing.md },
+  action: { minWidth: 132 },
+  reviewIntro: { ...type.body, color: colors.muted, marginBottom: spacing.lg },
+  reviewRow: { paddingVertical: spacing.md, borderTopWidth: 1, borderTopColor: colors.border },
+  reviewLabel: { ...type.small, color: colors.muted, marginBottom: spacing.xs },
+  reviewValue: { ...type.body, color: colors.text },
+  errorBox: { backgroundColor: colors.errorSoft, borderRadius: 10, padding: spacing.md, marginBottom: spacing.lg },
+  error: { ...type.body, color: colors.error },
+  center: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: spacing.xl },
+  successCard: { width: '100%', maxWidth: 480, backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1, borderRadius: 20, padding: spacing.xl },
+  retryAction: { marginTop: spacing.xl },
 });
