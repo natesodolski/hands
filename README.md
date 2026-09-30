@@ -23,13 +23,17 @@ Hands is an Expo/React Native autism-support app for parents and caregivers. It 
 The project uses React Navigation throughout:
 
 - Signed-out users see the Login and Signup stack.
-- Signed-in users without a saved questionnaire start in onboarding.
-- Signed-in users with a saved questionnaire enter the Home and Hands Assistant tabs.
+- All signed-in users enter the Home and Hands Assistant tabs.
+- Home shows whether a child profile is saved and opens the questionnaire for adding or updating it.
 - Signing out returns to the authentication stack automatically.
 
-On native devices, Firebase Auth is configured with AsyncStorage to preserve the signed-in session across app restarts. On web, Firebase uses browser persistence. Profile loading shows a retry screen on error; it does not treat a network failure as a missing questionnaire.
+On native devices, Firebase Auth is configured with AsyncStorage to preserve the signed-in session across app restarts. On web, Firebase uses browser persistence. A profile read failure shows a retry action on Home; it does not treat a network failure as a missing questionnaire or block tab access.
 
-`index.ts` is the Expo entry point, `navigation/RootNavigator.tsx` owns authentication and onboarding, and `navigation/BottomTabs.tsx` owns the main tab bar.
+`index.ts` is the Expo entry point, `navigation/RootNavigator.tsx` owns authentication and the app stack, and `navigation/BottomTabs.tsx` owns the main tab bar. React Navigation handles all routes.
+
+## Interface
+
+`theme/index.ts` holds shared colors, spacing, and type styles. Reusable buttons, labeled inputs, cards, and Yes/No controls live in `components/`. The questionnaire has five steps, loads existing answers before editing, and saves only when the user selects **Save profile**. Its Firestore field names and `users/{uid}.questionnaire` location are unchanged. There is no autosave.
 
 ## Security note
 
