@@ -1,5 +1,5 @@
-import { useNavigation } from '@react-navigation/native';
 import type { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
+import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { getAuth, signOut } from 'firebase/auth';
 import { doc, onSnapshot } from 'firebase/firestore';
