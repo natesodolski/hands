@@ -2,6 +2,7 @@
 
 # dependencies
 node_modules/
+.npm-cache/
 
 # Expo
 .expo/
@@ -25,6 +26,8 @@ expo-env.d.ts
 npm-debug.*
 yarn-debug.*
 yarn-error.*
+firebase-debug.log
+firestore-debug.log
 
 # macOS
 .DS_Store
@@ -32,7 +35,11 @@ yarn-error.*
 
 # local env files
 .env
+.env.*
+!.env.example
 .env*.local
+functions/.secret.local
+functions/lib/
 
 # typescript
 *.tsbuildinfo

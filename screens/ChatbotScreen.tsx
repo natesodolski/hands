@@ -5,15 +5,14 @@ import { ActivityIndicator, FlatList, KeyboardAvoidingView, Platform, StyleSheet
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { db } from '../firebase/firebaseConfig';
 import { colors, radius, spacing, type } from '../theme';
-import { isConversationMessage, MAX_MESSAGE_CHARACTERS, mergeMessages, readChildProfile, type ChatMessage, type ChildProfile } from '../utils/chatContext';
+import { isConversationMessage, MAX_MESSAGE_CHARACTERS, mergeMessages, type ChatMessage } from '../utils/chatContext';
 import { runChatTurn, type ChatTurn } from '../utils/chatTurn';
-import { ChatRequestError, getChatConfiguration, queryGPT } from '../utils/queryGPT';
+import { ChatRequestError, queryGPT } from '../utils/queryGPT';
 
 export default function ChatbotScreen() {
   const [savedMessages, setSavedMessages] = useState<ChatMessage[]>([]);
   const [pendingMessages, setPendingMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
-  const [profile, setProfile] = useState<ChildProfile>({});
   const [profileReady, setProfileReady] = useState(false);
   const [historyReady, setHistoryReady] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -37,7 +36,6 @@ export default function ChatbotScreen() {
     setHistoryReady(false);
     setLoadError(null);
     setSavedMessages([]);
-    setProfile({});
     if (sessionUid.current !== uid) {
       sessionUid.current = uid;
       failedTurnRef.current = null;
@@ -52,8 +50,7 @@ export default function ChatbotScreen() {
       return () => { mounted.current = false; };
     }
 
-    const stopProfile = onSnapshot(doc(db, 'users', uid), snapshot => {
-      setProfile(readChildProfile(snapshot.data()?.questionnaire));
+    const stopProfile = onSnapshot(doc(db, 'users', uid), () => {
       setProfileReady(true);
     }, () => {
       setProfileReady(false);
@@ -147,7 +144,7 @@ export default function ChatbotScreen() {
             );
           }
         },
-        reply: (text, answers, history) => queryGPT(text, answers, history, { signal: controller.signal }),
+        reply: messageId => queryGPT(messageId, { signal: controller.signal }),
       });
     } catch (error) {
       if (stillHere()) {
@@ -172,18 +169,10 @@ export default function ChatbotScreen() {
   const handleSend = () => {
     const text = input.trim();
     if (!text || !canSend || activeRequest.current || !uid) return;
-    try {
-      getChatConfiguration();
-    } catch (error) {
-      setSendError(error instanceof Error ? error.message : 'The assistant is not configured yet.');
-      return;
-    }
     const messagesRef = collection(db, 'users', uid, 'conversations', 'default', 'messages');
     const turn: ChatTurn = {
       user: { id: doc(messagesRef).id, sender: 'user', text, createdAt: Date.now(), kind: 'chat' },
       assistantId: doc(messagesRef).id,
-      history: messages,
-      profile,
     };
     setInput('');
     void sendTurn(turn);

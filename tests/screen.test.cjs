@@ -96,7 +96,7 @@ test('screen blocks a new message after failed user save and retries the same me
   const services = harness(async message => {
     if (message.sender === 'user' && ++attempts === 1) throw new Error('No storage');
   });
-  const ChatScreen = loadChatScreen({ ...services, queryGPT: { getChatConfiguration: () => ({}), queryGPT: async () => { aiCalls++; return 'A quiet option'; }, ChatRequestError: class extends Error {} } });
+  const ChatScreen = loadChatScreen({ ...services, queryGPT: { queryGPT: async () => { aiCalls++; return 'A quiet option'; }, ChatRequestError: class extends Error {} } });
   let root;
   await renderer.act(async () => { root = renderer.create(React.createElement(ChatScreen)); });
   await renderer.act(async () => { input(root).props.onChangeText('Hand dryers are hard'); });
@@ -121,7 +121,7 @@ test('reloading listeners preserves a generated answer and its save retry', asyn
   const services = harness(async message => {
     if (message.sender === 'bot' && ++answerSaves === 1) throw new Error('No storage');
   });
-  const ChatScreen = loadChatScreen({ ...services, queryGPT: { getChatConfiguration: () => ({}), queryGPT: async () => { aiCalls++; return 'Try a quieter space'; }, ChatRequestError: class extends Error {} } });
+  const ChatScreen = loadChatScreen({ ...services, queryGPT: { queryGPT: async () => { aiCalls++; return 'Try a quieter space'; }, ChatRequestError: class extends Error {} } });
   let root;
   await renderer.act(async () => { root = renderer.create(React.createElement(ChatScreen)); });
   await renderer.act(async () => { input(root).props.onChangeText('What could help?'); });
@@ -147,7 +147,6 @@ test('a late confirmed answer clears the retry state without another AI call', a
     if (message.sender === 'bot') throw new Error('Temporary save failure');
   });
   const ChatScreen = loadChatScreen({ ...services, queryGPT: {
-    getChatConfiguration: () => ({}),
     queryGPT: async () => { aiCalls++; return 'A quieter space may help'; },
     ChatRequestError: class extends Error {},
   } });

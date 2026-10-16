@@ -1,62 +1,97 @@
 # Hands
 
-Hands is an Expo/React Native autism-support app for parents and caregivers. It uses Firebase Authentication and Firestore for accounts, child profiles, and conversation history.
+Hands is an Expo/React Native support app for parents and caregivers. Firebase Authentication identifies users; Firestore stores child profiles and conversation history.
 
 ## Run the app
 
-1. Install dependencies:
+```powershell
+npm install
+npm --prefix functions ci
+npx expo start
+```
 
-   ```bash
-   npm install
+The chatbot requires the deployed Firebase callable function or all three local Firebase emulators. A client-only Expo start cannot generate replies.
+Set `EXPO_PUBLIC_FIREBASE_API_KEY` in an ignored local `.env` file or your build environment using the Firebase project's Web API key. This is a public client identifier required by Firebase Auth; keep the OpenAI key only in Firebase Secret Manager.
+
+## Navigation and profiles
+
+Signed-out users see Login and Signup. Signed-in users see Home and Hands Assistant. Home opens the five-step questionnaire; it saves only when the user selects **Save profile**. The answers remain in `users/{uid}.questionnaire`. Web authentication uses browser persistence, and native authentication uses AsyncStorage.
+
+`index.ts` starts Expo. `navigation/RootNavigator.tsx` owns authentication and navigation; `navigation/BottomTabs.tsx` owns the main tabs. `theme/` and `components/` hold shared UI.
+
+## Hands Assistant request flow
+
+1. The signed-in client saves a user message in `users/{uid}/conversations/default/messages` under a stable Firestore ID.
+2. `utils/queryGPT.ts` calls the `askHandsAssistant` Firebase v2 callable function with that message ID. Firebase sends the signed-in user's auth token.
+3. The function uses the verified `request.auth.uid` to load that saved message, the user's questionnaire, and up to 20 recent chat messages. It accepts no client-provided UID, profile, or history.
+4. The function calls the OpenAI **Responses API** with server-side model `gpt-6-luna`, `reasoning: { effort: 'low' }`, a 1,200-token output limit, and `store: false`. It returns only the reply text; the client saves the assistant message to Firestore using the existing stable ID.
+
+The current question is limited to 4,000 characters. The function clips profile and history context, caps the OpenAI call at 40 seconds, and allows up to eight requests per user per minute within its single development instance. That in-memory limit resets after a cold start; use a durable limiter before scaling this function beyond one instance. The callable itself has a 60-second limit. It logs only non-sensitive failure categories; it never logs questionnaire content, chat text, or the key. `store: false` disables response storage through this API setting; it is not a promise of zero provider retention.
+
+The assistant gives supportive educational information, acknowledges uncertainty, avoids diagnosis and medication changes, and directs urgent concerns to real-world help. Profile and conversation text are treated as untrusted background data. The chat screen still shows the latest 60 saved messages, blocks duplicate sends, and offers retry for a failed request or save. If saving a generated answer fails, retry saves that answer without another model call. An in-flight callable cannot be cancelled after dispatch; leaving the screen prevents a late answer from being displayed or saved.
+
+## One-time setup — run manually
+
+These steps require your own OpenAI and Firebase account access. Do not put an OpenAI key in Expo source, `.env`, `.env.example`, `app.json`, Firestore, or chat.
+
+1. In the [OpenAI API dashboard](https://platform.openai.com/), create a separate project named **`hands-development`**. Create a project-scoped secret API key there, set an appropriate project budget and model access, and keep the key outside the repository. OpenAI's [project API reference](https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/projects/methods/create) and [quickstart](https://developers.openai.com/api/docs/quickstart) describe project creation and key setup. Account access and available models are controlled by your OpenAI organization.
+2. Sign in to the Firebase CLI and associate this checkout with the Firebase project used by the app. Check the project ID before setting secrets or deploying. The current client configuration points to `hands-8adf2`.
+
+   ```powershell
+   firebase login
+   firebase use --add
+   firebase use
    ```
 
-2. For local chatbot testing, copy `.env.example` to `.env` and add a development API key.
+3. In the repository root, enter the project key directly into Firebase's interactive Secret Manager prompt. The value is never supplied as a command argument or committed file.
 
-3. Start Expo:
-
-   ```bash
-   npx expo start
+   ```powershell
+   firebase functions:secrets:set OPENAI_API_KEY
    ```
 
-## Navigation
+4. Verify that Firebase Authentication, Firestore, Cloud Functions, Secret Manager, and billing needed for this project are enabled. Keep Firestore rules scoped to each authenticated user's own `users/{uid}` data. Then deploy the function:
 
-The project uses React Navigation throughout:
+   ```powershell
+   firebase deploy --only functions:askHandsAssistant
+   ```
 
-- Signed-out users see the Login and Signup stack.
-- All signed-in users enter the Home and Hands Assistant tabs.
-- Home shows whether a child profile is saved and opens the questionnaire for adding or updating it.
-- Signing out returns to the authentication stack automatically.
+5. Start Expo with `EXPO_PUBLIC_FIREBASE_EMULATORS=false` (the default). Sign in and use the chatbot. Firebase callable requests use the same `us-central1` region as the function.
 
-On native devices, Firebase Auth is configured with AsyncStorage to preserve the signed-in session across app restarts. On web, Firebase uses browser persistence. A profile read failure shows a retry action on Home; it does not treat a network failure as a missing questionnaire or block tab access.
+The server package is in `functions/`; its lockfile is included in this change. `firebase.json` builds TypeScript before deployment. `.firebaserc` selects the `hands-8adf2` Firebase project, so verify the selected project before using live Firebase commands. [Firebase callable functions](https://firebase.google.com/docs/functions/callable), [TypeScript setup](https://firebase.google.com/docs/functions/typescript), and [Secret Manager binding](https://firebase.google.com/docs/functions/config-env) are the relevant setup references.
 
-`index.ts` is the Expo entry point, `navigation/RootNavigator.tsx` owns authentication and the app stack, and `navigation/BottomTabs.tsx` owns the main tab bar. React Navigation handles all routes.
+## Safe local emulator use — run manually
 
-## Interface
+The app switches **Auth, Firestore, and Functions together** to local emulators when `EXPO_PUBLIC_FIREBASE_EMULATORS=true` in a local ignored `.env` file. In this mode, it uses Firebase project ID `demo-hands`, which has no live Firebase resources. Run all three emulators with the same ID:
 
-`theme/index.ts` holds shared colors, spacing, and type styles. Reusable buttons, labeled inputs, cards, and Yes/No controls live in `components/`. The questionnaire has five steps, loads existing answers before editing, and saves only when the user selects **Save profile**. Its Firestore field names and `users/{uid}.questionnaire` location are unchanged. There is no autosave.
+```powershell
+firebase emulators:start --project demo-hands --only auth,firestore,functions
+```
 
-## Security note
+For tests that should not call OpenAI, create an ignored `functions/.secret.local` with `OPENAI_API_KEY=not-a-real-key`. The emulator can otherwise try to read a deployed secret with local credentials. To test a real Luna response in the emulator, replace that dummy value with a separate development key locally, then remove it when done. This file is ignored and must never be committed. Firebase documents [secret overrides](https://firebase.google.com/docs/emulator-suite/connect_functions) and [demo project isolation](https://firebase.google.com/docs/emulator-suite/connect_functions).
 
-`EXPO_PUBLIC_` variables are bundled into the mobile application and are not secret. The environment variable is suitable only for local prototyping. Before releasing Hands, route AI requests through a server-side function that stores the OpenAI key securely and authenticates Firebase users.
+Copy `.env.example` to `.env`, set `EXPO_PUBLIC_FIREBASE_EMULATORS=true`, and restart Expo. Web and iOS Simulator can use `localhost`. Android Emulator uses `10.0.2.2`; a physical device needs your computer's reachable LAN address and emulator ports exposed to that device. Use fictional questionnaire data in development. Emulator data is separate from production.
 
-## Hands Assistant
+## Rotate or revoke the development key — run manually
 
-- Defaults to `gpt-4o-mini` for low-cost prototyping. Set `EXPO_PUBLIC_OPENAI_MODEL` in `.env` to change it, then restart Expo. Supported configurations are `gpt-4o-mini`, `gpt-4o`, and `gpt-5.6-terra`. There is no automatic fallback to a more expensive model.
-- Sends the child profile and up to 20 recent conversation messages (16,000 history characters). The current message is limited to 4,000 characters; each profile field is limited to 1,500 characters in AI context. These are application cost bounds, not model context-window limits.
-- The chat screen loads the latest 60 saved messages. Older messages remain in Firestore but are not loaded or sent to the model. There is no long-term conversation summary yet.
-- Uses all populated questionnaire fields, including sensory, communication, sleep, medication, stims, emotional regulation, medical information, and hygiene. Missing values remain unknown. Profile values are supplied as quoted data, separately from assistant instructions.
-- Saves messages under stable IDs, blocks simultaneous sends in this screen, and retains a failed turn for retry while the screen stays mounted. If saving a generated answer fails, retry saves the same answer without generating it again. Closing the screen loses any unsaved answer and in-memory retry state. Separate devices are not coordinated.
-- Reloading the profile or history keeps an unsaved turn and its retry action for the same account. New messages stay disabled until a failed user message has been saved. A late Firestore acknowledgement resolves the pending turn without another save.
-- Greetings, loading indicators, and application errors are not saved as assistant replies. Known legacy greetings/errors are excluded when reading history; stored records are not deleted.
-- AI requests time out after 45 seconds; a whole send/save attempt times out after 60 seconds. No automatic paid retries run. Requests are cancelled and Firestore subscriptions removed when leaving the mounted chat screen. An already queued Firestore write may still complete after cancellation.
-- Requests set `store: false`. This disables stored Chat Completions; it is not a guarantee of zero provider retention. Child profile and recent messages are sent to OpenAI when the parent sends a message.
-
-The prompt asks for practical, respectful caregiver support, clarification when needed, and no invented diagnoses or medication changes. These instructions are not a substitute for evaluating actual model responses before release.
-
-Official API references: [GPT-4o mini](https://developers.openai.com/api/docs/models/gpt-4o-mini), [conversation context](https://developers.openai.com/api/docs/guides/conversation-state).
+Create a new key in the `hands-development` OpenAI project, run `firebase functions:secrets:set OPENAI_API_KEY` again, and redeploy `askHandsAssistant` so instances receive the new version. Then revoke the old key in the OpenAI dashboard. If an old real key was ever placed in an `EXPO_PUBLIC_*` variable or published bundle, revoke it immediately; removing the source does not invalidate previously distributed bundles. See [Firebase secret rotation](https://firebase.google.com/docs/functions/config-env) and the [OpenAI API dashboard](https://platform.openai.com/).
 
 ## Checks
 
-Run `npm run typecheck`, `npm run lint`, and `npm test`. The tests use mocked AI requests and persistence; they do not contact OpenAI or Firebase or incur API charges. The test suite includes rendered chat recovery checks, questionnaire data checks, and account routing races.
+```powershell
+npm run typecheck
+npm run lint
+npm test
+npm --prefix functions test
+npx expo config --type public
+```
 
-For a manual check with a development key, sign in, send a fictional detail (for example, "My child finds hand dryers upsetting"), and then ask "What could help in that situation?" Verify that the reply uses the earlier detail. Reopen the Assistant tab and confirm the conversation remains without a new saved greeting. Test a failed request and retry, verifying that messages appear only once. Use fictional profiles for development.
+The automated tests use mocks and do not call OpenAI or Firebase. The manual checks below require emulators or a deployed function:
+
+1. Signed out: direct callable invocation returns an authentication error; the Assistant tab remains behind login.
+2. Signed in: send a fictional question; receive one answer and confirm both turns persist after reopening Assistant.
+3. Questionnaire: save a fictional sensory or communication detail; ask a related follow-up and verify the reply can use it. Update the profile and retry.
+4. Network/API failure: disconnect the function or use an invalid emulator key; see a safe retry message without duplicate saved turns.
+5. Missing backend secret: remove the emulator secret override with no deployed secret access, or use a test Firebase project without the secret; see a generic error and a non-sensitive server diagnostic.
+6. Web and mobile: check browser, Android Emulator, iOS Simulator, and any physical device you support. Ensure emulator host settings match the device and that production mode reaches the deployed callable.
+
+This branch provides the secure chatbot foundation only. PDF upload, vector search, and RAG belong in a later branch.

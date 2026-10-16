@@ -1,11 +1,9 @@
-import type { ChatMessage, ChildProfile } from './chatContext';
+import type { ChatMessage } from './chatContext';
 
 export type ChatTurn = {
   user: ChatMessage;
   assistantId: string;
   assistant?: ChatMessage;
-  history: ChatMessage[];
-  profile: ChildProfile;
   userSaved?: boolean;
   assistantSaved?: boolean;
   running?: boolean;
@@ -13,7 +11,7 @@ export type ChatTurn = {
 
 type TurnDependencies = {
   save: (message: ChatMessage) => Promise<void>;
-  reply: (text: string, profile: ChildProfile, history: ChatMessage[]) => Promise<string>;
+  reply: (messageId: string) => Promise<string>;
   onChange: () => void;
   signal: AbortSignal;
 };
@@ -46,7 +44,7 @@ export async function runChatTurn(turn: ChatTurn, dependencies: TurnDependencies
       turn.userSaved = true;
     }
     if (!turn.assistant) {
-      const text = await withCancellation(dependencies.reply(turn.user.text, turn.profile, turn.history), dependencies.signal);
+      const text = await withCancellation(dependencies.reply(turn.user.id), dependencies.signal);
       checkActive();
       turn.assistant = { id: turn.assistantId, sender: 'bot', text, createdAt: Math.max(Date.now(), turn.user.createdAt + 1), kind: 'chat' };
       dependencies.onChange();
