@@ -19,7 +19,10 @@ function loadQueryGPT(services) {
     'firebase/functions': {
       getFunctions: () => ({}),
       connectFunctionsEmulator: () => {},
-      httpsCallable: () => async data => services.call(data),
+      httpsCallable: (_functions, name) => {
+        services.onCallable?.(name);
+        return async data => services.call(data);
+      },
     },
     '../firebase/emulators': { useFirebaseEmulators: false, firebaseEmulatorHost: 'localhost' },
   };
@@ -75,12 +78,35 @@ test('signed-out requests are rejected before callable invocation', async () => 
 
 test('client sends only a saved message ID and reads a successful reply', async () => {
   let payload;
+  let callable;
   const { queryGPT } = loadQueryGPT({
     user: { uid: 'user-1' },
+    onCallable: name => { callable = name; },
     call: async data => { payload = data; return { data: { reply: '  A quieter space may help.  ' } }; },
   });
   assert.equal(await queryGPT('message-id'), 'A quieter space may help.');
+  assert.equal(callable, 'askHandsAssistant');
   assert.deepEqual(payload, { messageId: 'message-id' });
+});
+
+test('Expo client source has no OpenAI key, model switch, client SDK, or OpenAI request', () => {
+  const roots = ['utils', 'screens', 'firebase', 'components', 'navigation', 'theme'];
+  const files = ['App.js', 'index.ts', 'app.json', '.env.example'];
+  const visit = directory => {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const target = path.join(directory, entry.name);
+      if (entry.isDirectory()) visit(target);
+      else if (/\.(?:ts|tsx|js|jsx|json)$/.test(entry.name)) files.push(target);
+    }
+  };
+  for (const root of roots) visit(path.resolve(process.cwd(), root));
+  const forbidden = /OPENAI_API_KEY|EXPO_PUBLIC_(?:OPENAI|AI_MODE)|api\.openai\.com|(?:from\s+['"]openai['"]|require\(['"]openai['"]\))|new\s+OpenAI\s*\(|responses\.create\s*\(|gpt-(?:6-luna|4o)/i;
+  for (const file of files) {
+    const source = fs.readFileSync(path.resolve(process.cwd(), file), 'utf8');
+    assert.doesNotMatch(source, forbidden, `${file} must not contain OpenAI calls, keys, or model selection`);
+  }
+  const clientPackage = require('../package.json');
+  assert.equal(clientPackage.dependencies?.openai, undefined);
 });
 
 test('invalid IDs and empty replies are safely rejected', async () => {
@@ -152,6 +178,22 @@ test('retry after backend failure reuses the saved user message', async () => {
   await assert.rejects(runChatTurn(turn, deps), /API unavailable/);
   await runChatTurn(turn, deps);
   assert.deepEqual(ids, ['1', '2']);
+});
+
+test('a development mock reply follows the normal assistant save and history path', async () => {
+  const turn = makeTurn();
+  const saved = [];
+  const mockReply = 'Development mock reply: Try one small, comfortable activity together and notice what works. What would you like to explore next?';
+  await runChatTurn(turn, dependencies({
+    save: async message => saved.push(message),
+    reply: async id => { assert.equal(id, turn.user.id); return mockReply; },
+  }));
+  assert.deepEqual(saved.map(message => [message.id, message.sender, message.kind]), [
+    ['1', 'user', 'chat'], ['2', 'bot', 'chat'],
+  ]);
+  assert.equal(saved[1].text, mockReply);
+  assert.equal(turn.assistantSaved, true);
+  assert.deepEqual(mergeMessages([], saved), saved);
 });
 
 test('retry after answer save failure reuses the generated answer without another AI request', async () => {

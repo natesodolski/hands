@@ -2,14 +2,13 @@ import { initializeApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 import { defineSecret } from 'firebase-functions/params';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
-import OpenAI from 'openai';
-import { AssistantError, createAssistantReply, INSTRUCTIONS, WindowRateLimiter } from './chat';
+import { AssistantError, createAssistantReply, WindowRateLimiter } from './chat';
 import { logAssistantFailure } from './diagnostics';
+import { generateAssistantResponse, isFunctionsEmulator } from './model';
 
 initializeApp();
 
 const openaiKey = defineSecret('OPENAI_API_KEY');
-const CHAT_MODEL = 'gpt-6-luna';
 const limiter = new WindowRateLimiter();
 
 export const askHandsAssistant = onCall(
@@ -34,25 +33,15 @@ export const askHandsAssistant = onCall(
             history: history.docs.map(doc => doc.data()),
           };
         },
-        generate: async prompt => {
-          const secret = openaiKey.value();
-          if (!secret) throw new AssistantError('internal', 'The assistant is unavailable. Please retry later.', 'missing_secret');
-          const client = new OpenAI({ apiKey: secret, timeout: 40000, maxRetries: 0 });
-          const response = await client.responses.create({
-            model: CHAT_MODEL,
-            reasoning: { effort: 'low' },
-            instructions: INSTRUCTIONS,
-            input: prompt,
-            max_output_tokens: 1200,
-            store: false,
-          });
-          return { status: response.status, outputText: response.output_text };
-        },
+        generate: prompt => generateAssistantResponse(prompt, {
+          environment: process.env,
+          apiKey: () => openaiKey.value(),
+        }),
       });
       return { reply };
     } catch (error) {
       if (error instanceof AssistantError) {
-        logAssistantFailure(error, process.env.FUNCTIONS_EMULATOR === 'true', console.error);
+        logAssistantFailure(error, isFunctionsEmulator(process.env), console.error);
         throw new HttpsError(error.code, error.message);
       }
       console.error('askHandsAssistant failed: unexpected');

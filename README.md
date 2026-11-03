@@ -11,7 +11,7 @@ npx expo start
 ```
 
 The chatbot requires the deployed Firebase callable function or all three local Firebase emulators. A client-only Expo start cannot generate replies.
-Set `EXPO_PUBLIC_FIREBASE_API_KEY` in an ignored local `.env` file or your build environment using the Firebase project's Web API key. This is a public client identifier required by Firebase Auth; keep the OpenAI key only in Firebase Secret Manager.
+Set `EXPO_PUBLIC_FIREBASE_API_KEY` in an ignored local `.env` file or your build environment using the Firebase project's Web API key. This is a public client identifier required by Firebase Auth; keep the OpenAI key on the server only, in Firebase Secret Manager for deployed Functions or the ignored `functions/.secret.local` for the emulator.
 
 ## Navigation and profiles
 
@@ -24,7 +24,9 @@ Signed-out users see Login and Signup. Signed-in users see Home and Hands Assist
 1. The signed-in client saves a user message in `users/{uid}/conversations/default/messages` under a stable Firestore ID.
 2. `utils/queryGPT.ts` calls the `askHandsAssistant` Firebase v2 callable function with that message ID. Firebase sends the signed-in user's auth token.
 3. The function uses the verified `request.auth.uid` to load that saved message, the user's questionnaire, and up to 20 recent chat messages. It accepts no client-provided UID, profile, or history.
-4. The function calls the OpenAI **Responses API** with server-side model `gpt-6-luna`, `reasoning: { effort: 'low' }`, a 1,200-token output limit, and `store: false`. It returns only the reply text; the client saves the assistant message to Firestore using the existing stable ID.
+4. The function selects its model and mode from server-side configuration. Live mode calls the OpenAI **Responses API** with a 1,200-token output limit and `store: false`. Luna uses low reasoning effort; GPT-4o uses temperature 0.7. Emulator-only mock mode returns a fixed development reply without calling OpenAI. Both modes return only reply text; the client saves the assistant message to Firestore using the existing stable ID.
+
+`AI_MODE=live` and `OPENAI_MODEL=gpt-6-luna` are the defaults. The only supported models are `gpt-6-luna` and `gpt-4o`; `gpt-4o` is retained only for temporary legacy comparison. Luna remains the default. Unsupported settings return a generic configuration failure. The client cannot choose the mode or model.
 
 The current question is limited to 4,000 characters. The function clips profile and history context, caps the OpenAI call at 40 seconds, and allows up to eight requests per user per minute within its single development instance. That in-memory limit resets after a cold start; use a durable limiter before scaling this function beyond one instance. The callable itself has a 60-second limit. It logs only non-sensitive failure categories; it never logs questionnaire content, chat text, or the key. `store: false` disables response storage through this API setting; it is not a promise of zero provider retention.
 
@@ -61,13 +63,42 @@ The server package is in `functions/`; its lockfile is included in this change. 
 
 ## Safe local emulator use — run manually
 
-The app switches **Auth, Firestore, and Functions together** to local emulators when `EXPO_PUBLIC_FIREBASE_EMULATORS=true` in a local ignored `.env` file. In this mode, it uses Firebase project ID `demo-hands`, which has no live Firebase resources. Run all three emulators with the same ID:
+The app switches **Auth, Firestore, and Functions together** to local emulators when `EXPO_PUBLIC_FIREBASE_EMULATORS=true` in a local ignored `.env` file. In this mode, it uses Firebase project ID `demo-hands`, which has no live Firebase resources. From the repository root, start all three emulators with:
 
 ```powershell
-firebase emulators:start --project demo-hands --only auth,firestore,functions
+npm run emulators
 ```
 
-For tests that should not call OpenAI, create an ignored `functions/.secret.local` with `OPENAI_API_KEY=not-a-real-key`. The emulator can otherwise try to read a deployed secret with local credentials. To test a real Luna response in the emulator, replace that dummy value with a separate development key locally, then remove it when done. This file is ignored and must never be committed. Firebase documents [secret overrides](https://firebase.google.com/docs/emulator-suite/connect_functions) and [demo project isolation](https://firebase.google.com/docs/emulator-suite/connect_functions).
+This command builds Functions TypeScript before starting Firebase. The emulator executes `functions/lib/index.js` from the `main` field in `functions/package.json`, so restarting an already running emulator without rebuilding can serve old JavaScript. Stop the old emulator with Ctrl+C before running the command again. Firebase's Functions emulator sets `FUNCTIONS_EMULATOR=true` and can set `K_REVISION=1`; `K_REVISION` alone cannot distinguish production. The mock guard also accepts the emulator hub indicator and rejects a Cloud Run runtime with `K_CONFIGURATION`.
+
+Copy the safe Functions example to its ignored local configuration file:
+
+```powershell
+Copy-Item functions/.env.local.example functions/.env.local
+```
+
+For **mock testing**, use this content in `functions/.env.local`:
+
+```ini
+AI_MODE=mock
+OPENAI_MODEL=gpt-6-luna
+```
+
+For **live Luna testing**, use:
+
+```ini
+AI_MODE=live
+OPENAI_MODEL=gpt-6-luna
+```
+
+For **legacy comparison testing**, use:
+
+```ini
+AI_MODE=live
+OPENAI_MODEL=gpt-4o
+```
+
+Restart the **Functions emulator** after each change to `functions/.env.local`. Mock mode works only in the Functions emulator and does not read or call the OpenAI client. A deployed function configured with mock mode returns a generic error. Live mode requires a valid key in the ignored `functions/.secret.local` emulator secret override; leave that file out of Expo source and keep it uncommitted. If the OpenAI project reports `credit_balance_exhausted`, use mock mode until credits are available. Firebase documents [secret overrides](https://firebase.google.com/docs/emulator-suite/connect_functions) and [demo project isolation](https://firebase.google.com/docs/emulator-suite/connect_functions).
 
 Copy `.env.example` to `.env`, set `EXPO_PUBLIC_FIREBASE_EMULATORS=true`, and restart Expo. Web and iOS Simulator can use `localhost`. Android Emulator uses `10.0.2.2`; a physical device needs your computer's reachable LAN address and emulator ports exposed to that device. Use fictional questionnaire data in development. Emulator data is separate from production.
 
@@ -80,6 +111,7 @@ Create a new key in the `hands-development` OpenAI project, run `firebase functi
 ```powershell
 npm run typecheck
 npm run lint
+npm run lint:functions
 npm test
 npm --prefix functions test
 npx expo config --type public
@@ -90,8 +122,8 @@ The automated tests use mocks and do not call OpenAI or Firebase. The manual che
 1. Signed out: direct callable invocation returns an authentication error; the Assistant tab remains behind login.
 2. Signed in: send a fictional question; receive one answer and confirm both turns persist after reopening Assistant.
 3. Questionnaire: save a fictional sensory or communication detail; ask a related follow-up and verify the reply can use it. Update the profile and retry.
-4. Network/API failure: disconnect the function or use an invalid emulator key; see a safe retry message without duplicate saved turns.
-5. Missing backend secret: remove the emulator secret override with no deployed secret access, or use a test Firebase project without the secret; see a generic error and a non-sensitive server diagnostic.
+4. Network/API failure: disconnect the function; see a safe retry message without duplicate saved turns. Test live API failures only when project credits are available.
+5. Missing backend secret: in live emulator mode, use a test Firebase project without the secret; see a generic error and a non-sensitive server diagnostic.
 6. Web and mobile: check browser, Android Emulator, iOS Simulator, and any physical device you support. Ensure emulator host settings match the device and that production mode reaches the deployed callable.
 
 This branch provides the secure chatbot foundation only. PDF upload, vector search, and RAG belong in a later branch.

@@ -7,7 +7,9 @@
     "android": "expo start --android",
     "ios": "expo start --ios",
     "web": "expo start --web",
+    "emulators": "npm --prefix functions run build && npx --yes firebase-tools@latest emulators:start --project demo-hands --only auth,firestore,functions",
     "lint": "expo lint",
+    "lint:functions": "eslint functions/src functions/test",
     "typecheck": "tsc --noEmit",
     "test": "tsc -p tests/tsconfig.json && node tests/run.cjs"
   },

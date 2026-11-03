@@ -38,7 +38,9 @@ firestore-debug.log
 .env.*
 !.env.example
 .env*.local
+functions/.env.local
 functions/.secret.local
+!functions/.env.local.example
 functions/lib/
 
 # typescript

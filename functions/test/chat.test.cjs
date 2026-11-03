@@ -6,6 +6,9 @@ const {
   parseResponse, requireMessageId, WindowRateLimiter,
 } = require('../lib/chat');
 const { logAssistantFailure, openAIDiagnostic } = require('../lib/diagnostics');
+const {
+  DEVELOPMENT_MOCK_REPLY, buildResponseRequest, generateAssistantResponse, isFunctionsEmulator, readAIConfig,
+} = require('../lib/model');
 
 const question = { sender: 'user', kind: 'chat', text: 'What might help at school?' };
 const dependencies = (overrides = {}) => ({
@@ -142,4 +145,138 @@ test('basic per-user limiter blocks bursts independently', () => {
   limiter.consume('second', 1002);
   assert.throws(() => limiter.consume('first', 1003), { code: 'resource-exhausted' });
   limiter.consume('first', 2002);
+});
+
+test('Luna is the safe default and receives low reasoning effort', async () => {
+  assert.deepEqual(readAIConfig({}), { mode: 'live', model: 'gpt-6-luna' });
+  let request;
+  const result = await generateAssistantResponse('Fictional prompt', {
+    environment: {},
+    apiKey: () => 'test-only-key',
+    createClient: () => ({ responses: { create: async value => {
+      request = value;
+      return { status: 'completed', output_text: 'Response' };
+    } } }),
+  });
+  assert.deepEqual(result, { status: 'completed', outputText: 'Response' });
+  assert.equal(request.model, 'gpt-6-luna');
+  assert.deepEqual(request.reasoning, { effort: 'low' });
+  assert.equal(Object.hasOwn(request, 'temperature'), false);
+  assert.equal(request.store, false);
+  assert.equal(request.max_output_tokens, 1200);
+});
+
+test('legacy GPT-4o receives temperature and no Luna reasoning option', async () => {
+  let request;
+  await generateAssistantResponse('Fictional prompt', {
+    environment: { AI_MODE: 'live', OPENAI_MODEL: 'gpt-4o' },
+    apiKey: () => 'test-only-key',
+    createClient: () => ({ responses: { create: async value => {
+      request = value;
+      return { status: 'completed', output_text: 'Response' };
+    } } }),
+  });
+  assert.equal(request.model, 'gpt-4o');
+  assert.equal(request.temperature, 0.7);
+  assert.equal(Object.hasOwn(request, 'reasoning'), false);
+  assert.deepEqual(buildResponseRequest('gpt-4o', 'Fictional prompt'), request);
+});
+
+test('live mode uses the configured model even when emulator indicators are present', async () => {
+  let request;
+  await generateAssistantResponse('Fictional prompt', {
+    environment: { AI_MODE: 'live', OPENAI_MODEL: 'gpt-4o', FIREBASE_EMULATOR_HUB: '127.0.0.1:4400' },
+    apiKey: () => 'test-only-key',
+    createClient: () => ({ responses: { create: async value => {
+      request = value;
+      return { status: 'completed', output_text: 'Response' };
+    } } }),
+  });
+  assert.equal(request.model, 'gpt-4o');
+  assert.equal(request.temperature, 0.7);
+});
+
+test('unsupported modes and models fail with safe configuration errors', async () => {
+  for (const [environment, diagnostic] of [
+    [{ AI_MODE: 'preview' }, 'invalid_ai_mode'],
+    [{ AI_MODE: '' }, 'invalid_ai_mode'],
+    [{ OPENAI_MODEL: 'gpt-4o-mini' }, 'invalid_openai_model'],
+    [{ OPENAI_MODEL: '' }, 'invalid_openai_model'],
+  ]) {
+    assert.throws(() => readAIConfig(environment), error =>
+      error instanceof AssistantError && error.code === 'internal' && error.diagnostic === diagnostic &&
+      error.message === 'The assistant could not respond. Please retry.');
+    await assert.rejects(generateAssistantResponse('Private prompt', {
+      environment,
+      apiKey: () => assert.fail('Invalid configuration must not read a key'),
+      createClient: () => assert.fail('Invalid configuration must not create a client'),
+    }), { code: 'internal', diagnostic });
+  }
+});
+
+test('emulator mock skips the key and OpenAI client while using normal reply flow', async () => {
+  const calls = [];
+  const reply = await createAssistantReply('user-1', { messageId: 'saved-id' }, dependencies({
+    rateLimit: uid => calls.push(['rateLimit', uid]),
+    load: async (uid, id) => {
+      calls.push(['load', uid, id]);
+      return { question, questionnaire: { sensoryDetails: 'Private profile' }, history: [] };
+    },
+    generate: async prompt => {
+      calls.push(['generate', prompt.includes('Private profile')]);
+      return generateAssistantResponse(prompt, {
+        environment: { AI_MODE: 'mock', FUNCTIONS_EMULATOR: 'true' },
+        apiKey: () => assert.fail('Mock must not read a key'),
+        createClient: () => assert.fail('Mock must not instantiate OpenAI'),
+      });
+    },
+  }));
+  assert.equal(reply, DEVELOPMENT_MOCK_REPLY);
+  assert.deepEqual(calls, [
+    ['rateLimit', 'user-1'], ['load', 'user-1', 'saved-id'], ['generate', true],
+  ]);
+  assert.doesNotMatch(reply, /Private profile|What might help at school\?/);
+  const anotherReply = await generateAssistantResponse('Different private question', {
+    environment: { AI_MODE: 'mock', FUNCTIONS_EMULATOR: 'true' },
+    apiKey: () => assert.fail('Mock must not read a key'),
+    createClient: () => assert.fail('Mock must not instantiate OpenAI'),
+  });
+  assert.equal(anotherReply.outputText, reply);
+  assert.doesNotMatch(reply, /diagnos|treatment|Different private question/i);
+});
+
+test('mock accepts either Firebase emulator indicator, including with K_SERVICE set', async () => {
+  for (const environment of [
+    { AI_MODE: 'mock', FUNCTIONS_EMULATOR: 'true' },
+    { AI_MODE: 'mock', FIREBASE_EMULATOR_HUB: '127.0.0.1:4400' },
+    { AI_MODE: 'mock', FUNCTIONS_EMULATOR: 'true', K_SERVICE: 'askHandsAssistant', K_REVISION: '1' },
+    { AI_MODE: 'mock', FIREBASE_EMULATOR_HUB: '127.0.0.1:4400', K_SERVICE: 'askHandsAssistant', K_REVISION: '1' },
+  ]) {
+    assert.equal(isFunctionsEmulator(environment), true);
+    const response = await generateAssistantResponse('Private prompt', {
+      environment,
+      apiKey: () => assert.fail('Mock must not read a key'),
+      createClient: () => assert.fail('Mock must not create a client'),
+    });
+    assert.equal(response.outputText, DEVELOPMENT_MOCK_REPLY);
+  }
+});
+
+test('mock is blocked without emulator indicators and in deployed Cloud Run', async () => {
+  for (const environment of [
+    { AI_MODE: 'mock' },
+    { AI_MODE: 'mock', FUNCTIONS_EMULATOR: 'false' },
+    { AI_MODE: 'mock', K_SERVICE: 'askHandsAssistant' },
+    { AI_MODE: 'mock', K_CONFIGURATION: 'askHandsAssistant', K_REVISION: 'askHandsAssistant-00001' },
+    { AI_MODE: 'mock', FUNCTIONS_EMULATOR: 'true', K_CONFIGURATION: 'askHandsAssistant', K_REVISION: 'askHandsAssistant-00001' },
+    { AI_MODE: 'mock', FIREBASE_EMULATOR_HUB: '127.0.0.1:4400', K_CONFIGURATION: 'askHandsAssistant', K_REVISION: 'askHandsAssistant-00001' },
+  ]) {
+    assert.equal(isFunctionsEmulator(environment), false);
+    await assert.rejects(generateAssistantResponse('Private prompt', {
+      environment,
+      apiKey: () => assert.fail('Blocked mock must not read a key'),
+      createClient: () => assert.fail('Blocked mock must not create a client'),
+    }), error => error instanceof AssistantError && error.code === 'internal' &&
+      error.diagnostic === 'mock_outside_emulator' && error.message === 'The assistant could not respond. Please retry.');
+  }
 });
