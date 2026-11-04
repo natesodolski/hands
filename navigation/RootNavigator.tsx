@@ -1,15 +1,17 @@
 import { NavigationContainer } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { getAuth, onAuthStateChanged, signOut, type User } from 'firebase/auth';
-import { doc, getDoc } from 'firebase/firestore';
 import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, Button, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 
-import { db, firebaseApp } from '../firebase/firebaseConfig';
+import AppButton from '../components/AppButton';
+import { firebaseApp } from '../firebase/firebaseConfig';
+import ChildProfileScreen from '../screens/ChildProfileScreen';
 import LoginScreen from '../screens/LoginScreen';
 import QuestionnaireScreen from '../screens/QuestionnaireScreen';
 import SignupScreen from '../screens/SignupScreen';
-import { createOnboardingLoader, getAuthErrorMessage, type OnboardingState } from '../utils/onboarding';
+import { colors, spacing, type } from '../theme';
+import { getAuthErrorMessage } from '../utils/onboarding';
 import BottomTabs from './BottomTabs';
 
 export type AuthStackParamList = {
@@ -18,104 +20,80 @@ export type AuthStackParamList = {
 };
 
 export type RootStackParamList = {
-  Questionnaire: undefined;
   MainTabs: undefined;
+  ChildProfile: { updated?: boolean } | undefined;
+  Questionnaire: { mode: 'create' | 'edit' };
 };
+
+type Session = { status: 'loading' } | { status: 'signedOut' } | { status: 'ready'; user: User } | { status: 'error'; message: string };
 
 const AuthStack = createNativeStackNavigator<AuthStackParamList>();
 const AppStack = createNativeStackNavigator<RootStackParamList>();
 
 function AuthNavigator() {
   return (
-    <AuthStack.Navigator>
+    <AuthStack.Navigator screenOptions={{ headerTintColor: colors.primary, headerStyle: { backgroundColor: colors.background }, headerShadowVisible: false }}>
       <AuthStack.Screen name="Login" component={LoginScreen} options={{ headerShown: false }} />
       <AuthStack.Screen name="Signup" component={SignupScreen} options={{ title: 'Create account' }} />
     </AuthStack.Navigator>
   );
 }
 
-function AppNavigator({ hasQuestionnaire }: { hasQuestionnaire: boolean }) {
+function AppNavigator() {
   return (
-    <AppStack.Navigator initialRouteName={hasQuestionnaire ? 'MainTabs' : 'Questionnaire'}>
-      <AppStack.Screen
-        name="Questionnaire"
-        component={QuestionnaireScreen}
-        options={{ title: hasQuestionnaire ? 'Child profile' : 'Getting started' }}
-      />
+    <AppStack.Navigator initialRouteName="MainTabs" screenOptions={{ headerTintColor: colors.primary, headerStyle: { backgroundColor: colors.background }, headerShadowVisible: false }}>
       <AppStack.Screen name="MainTabs" component={BottomTabs} options={{ headerShown: false }} />
+      <AppStack.Screen name="ChildProfile" component={ChildProfileScreen} options={{ title: 'Child Profile' }} />
+      <AppStack.Screen name="Questionnaire" component={QuestionnaireScreen} options={{ title: 'Child profile' }} />
     </AppStack.Navigator>
   );
 }
 
 export default function RootNavigator() {
-  const [session, setSession] = useState<OnboardingState<User>>({ status: 'loading' });
+  const [session, setSession] = useState<Session>({ status: 'loading' });
   const [attempt, setAttempt] = useState(0);
   const [signingOut, setSigningOut] = useState(false);
   const [logoutError, setLogoutError] = useState('');
 
   useEffect(() => {
     const auth = getAuth(firebaseApp);
-
-    const loader = createOnboardingLoader<User>(async nextUser => {
-      const snapshot = await getDoc(doc(db, 'users', nextUser.uid));
-      return snapshot.data()?.questionnaire;
-    }, setSession);
-    const unsubscribe = onAuthStateChanged(auth, nextUser => {
-      void loader.load(nextUser);
-    });
-    return () => {
-      loader.dispose();
-      unsubscribe();
-    };
+    return onAuthStateChanged(
+      auth,
+      user => setSession(user ? { status: 'ready', user } : { status: 'signedOut' }),
+      () => setSession({ status: 'error', message: 'We could not check your account. Check your connection and try again.' }),
+    );
   }, [attempt]);
 
   if (session.status === 'loading') {
-    return (
-      <View style={styles.loadingContainer}>
-        <ActivityIndicator size="large" color="#0f4c75" />
-      </View>
-    );
+    return <View style={styles.center}><ActivityIndicator size="large" color={colors.primary} accessibilityLabel="Loading Hands" /></View>;
   }
 
   if (session.status === 'error') {
     return (
-      <View style={styles.loadingContainer}>
-        <Text style={styles.error} accessibilityRole="alert">{session.message}</Text>
-        <Button title="Retry" disabled={signingOut} onPress={() => {
-          setSession({ status: 'loading' });
-          setLogoutError('');
-          setAttempt(value => value + 1);
-        }} />
-        <Button title={signingOut ? 'Signing out...' : 'Sign out'} disabled={signingOut} onPress={async () => {
+      <View style={styles.center}>
+        <Text accessibilityRole="alert" style={styles.error}>{session.message}</Text>
+        <AppButton label="Retry" onPress={() => { setSession({ status: 'loading' }); setLogoutError(''); setAttempt(value => value + 1); }} style={styles.action} />
+        <AppButton label={signingOut ? 'Signing out…' : 'Sign out'} variant="text" disabled={signingOut} onPress={async () => {
           setSigningOut(true);
           setLogoutError('');
-          try {
-            await signOut(getAuth(firebaseApp));
-          } catch (error) {
-            setLogoutError(getAuthErrorMessage(error, 'logout'));
-          } finally {
-            setSigningOut(false);
-          }
+          try { await signOut(getAuth(firebaseApp)); }
+          catch (error) { setLogoutError(getAuthErrorMessage(error, 'logout')); }
+          finally { setSigningOut(false); }
         }} />
-        {!!logoutError && <Text style={styles.error} accessibilityRole="alert">{logoutError}</Text>}
+        {!!logoutError && <Text accessibilityRole="alert" style={styles.error}>{logoutError}</Text>}
       </View>
     );
   }
 
   return (
     <NavigationContainer>
-      {session.status === 'ready' ? <AppNavigator key={session.user.uid} hasQuestionnaire={session.hasQuestionnaire} /> : <AuthNavigator />}
+      {session.status === 'ready' ? <AppNavigator key={session.user.uid} /> : <AuthNavigator />}
     </NavigationContainer>
   );
 }
 
 const styles = StyleSheet.create({
-  loadingContainer: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#eaf6f6',
-    padding: 24,
-  },
-  error: { color: '#a12828', marginBottom: 16, textAlign: 'center' },
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.background, padding: spacing.xl },
+  error: { ...type.body, color: colors.error, textAlign: 'center', marginBottom: spacing.lg },
+  action: { minWidth: 180, marginBottom: spacing.sm },
 });

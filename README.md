@@ -23,13 +23,17 @@ Hands is an Expo/React Native autism-support app for parents and caregivers. It 
 The project uses React Navigation throughout:
 
 - Signed-out users see the Login and Signup stack.
-- Signed-in users without a saved questionnaire start in onboarding.
-- Signed-in users with a saved questionnaire enter the Home and Hands Assistant tabs.
+- All signed-in users enter the Home and Hands Assistant tabs.
+- Home shows whether a child profile is saved and opens Child Profile for review. That screen opens the existing questionnaire to create or update the profile.
 - Signing out returns to the authentication stack automatically.
 
-On native devices, Firebase Auth is configured with AsyncStorage to preserve the signed-in session across app restarts. On web, Firebase uses browser persistence. Profile loading shows a retry screen on error; it does not treat a network failure as a missing questionnaire.
+On native devices, Firebase Auth is configured with AsyncStorage to preserve the signed-in session across app restarts. On web, Firebase uses browser persistence. A profile read failure shows a retry action on Home; it does not treat a network failure as a missing questionnaire or block tab access.
 
-`index.ts` is the Expo entry point, `navigation/RootNavigator.tsx` owns authentication and onboarding, and `navigation/BottomTabs.tsx` owns the main tab bar.
+`index.ts` is the Expo entry point, `navigation/RootNavigator.tsx` owns authentication and the app stack, and `navigation/BottomTabs.tsx` owns the main tab bar. React Navigation handles all routes.
+
+## Interface
+
+`theme/index.ts` holds shared colors, spacing, and type styles. Reusable buttons, labeled inputs, cards, and Yes/No controls live in `components/`. Child Profile shows all saved questionnaire answers and refreshes after a save. The existing five-step questionnaire loads saved answers before editing and saves only when the user selects **Save Profile Changes** (or **Save profile** when creating). It writes to `users/{uid}.questionnaire` and adds an `updatedAt` server timestamp. There is no autosave.
 
 ## Security note
 

@@ -2,31 +2,34 @@ import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { getAuth, signInWithEmailAndPassword } from 'firebase/auth';
 import React, { useRef, useState } from 'react';
-import { Button, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
+
+import AppButton from '../components/AppButton';
+import AppInput from '../components/AppInput';
+import AuthLayout from '../components/AuthLayout';
 import { firebaseApp } from '../firebase/firebaseConfig';
 import type { AuthStackParamList } from '../navigation/RootNavigator';
+import { colors, spacing, type } from '../theme';
 import { getAuthErrorMessage } from '../utils/onboarding';
 
 export default function LoginScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<AuthStackParamList>>();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState('');
   const submitting = useRef(false);
 
   const handleLogin = async () => {
     if (submitting.current) return;
-    if (!email.trim() || !password) {
-      setError('Enter your email and password.');
-      return;
-    }
+    if (!email.trim()) { setError('Enter your email address to log in.'); return; }
+    if (!password) { setError('Enter your password to log in.'); return; }
     submitting.current = true;
     setIsSubmitting(true);
     setError('');
-    const auth = getAuth(firebaseApp);
     try {
-      await signInWithEmailAndPassword(auth, email.trim(), password);
+      await signInWithEmailAndPassword(getAuth(firebaseApp), email.trim(), password);
     } catch (authError) {
       setError(getAuthErrorMessage(authError, 'login'));
     } finally {
@@ -36,90 +39,45 @@ export default function LoginScreen() {
   };
 
   return (
-    <View style={styles.container}>
-      <Text style={styles.title}>Login to Hands</Text>
-      <TextInput
-        style={styles.input}
-        placeholder="Email"
+    <AuthLayout title="Welcome back" introduction="Sign in to keep your child profile and conversations together in one place.">
+      <AppInput
+        label="Email address"
+        placeholder="name@example.com"
         keyboardType="email-address"
         autoCapitalize="none"
         autoComplete="email"
         autoCorrect={false}
         textContentType="username"
         value={email}
-        onChangeText={setEmail}
+        onChangeText={value => { setEmail(value); setError(''); }}
       />
-      <TextInput
-        style={styles.input}
-        placeholder="Password"
-        secureTextEntry
+      <AppInput
+        label="Password"
+        placeholder="Enter your password"
+        secureTextEntry={!showPassword}
         autoCapitalize="none"
+        autoComplete="current-password"
         textContentType="password"
         value={password}
-        onChangeText={setPassword}
+        onChangeText={value => { setPassword(value); setError(''); }}
+        rightActionLabel={showPassword ? 'Hide' : 'Show'}
+        onRightAction={() => setShowPassword(value => !value)}
+        returnKeyType="go"
+        onSubmitEditing={() => void handleLogin()}
       />
-
-      {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
-      <Button title={isSubmitting ? 'Logging in…' : 'Log In'} disabled={isSubmitting} onPress={handleLogin} />
-
-      {/* Spacer */}
-      <View style={{ height: 24 }} />
-
-      {/* Create Account Button (larger tap target) */}
-      <TouchableOpacity
-        style={styles.createButton}
-        onPress={() => navigation.navigate('Signup')}
-      >
-        <Text style={styles.createButtonText}>Create Account</Text>
-      </TouchableOpacity>
-
-    </View>
+      {!!error && <View style={styles.errorBox}><Text accessibilityRole="alert" style={styles.error}>{error}</Text></View>}
+      <AppButton label="Log in" loading={isSubmitting} onPress={() => void handleLogin()} />
+      <View style={styles.signupRow}>
+        <Text style={styles.signupText}>New to Hands?</Text>
+        <AppButton label="Create an account" variant="text" onPress={() => navigation.navigate('Signup')} />
+      </View>
+    </AuthLayout>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#eaf6f6',
-    justifyContent: 'center',
-    padding: 24,
-  },
-  title: {
-    fontSize: 24,
-    marginBottom: 24,
-    fontWeight: 'bold',
-    textAlign: 'center',
-    color: '#0f4c75',
-  },
-  input: {
-    height: 48,
-    borderColor: '#3282b8',
-    borderWidth: 1,
-    borderRadius: 6,
-    marginBottom: 16,
-    paddingHorizontal: 12,
-    backgroundColor: '#fff',
-  },
-  createButton: {
-    backgroundColor: '#0f4c75',
-    borderRadius: 6,
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-    alignSelf: 'center',
-    minWidth: 180,
-  },
-  createButtonText: {
-    color: '#fff',
-    fontWeight: 'bold',
-    textAlign: 'center',
-  },
-  error: { color: '#922d20', marginBottom: 12 },
-  link: {
-    marginTop: 16,
-    color: '#1e90ff',
-    textAlign: 'center',
-    textDecorationLine: 'underline',
-  },
+  errorBox: { backgroundColor: colors.errorSoft, padding: spacing.md, borderRadius: 10, marginBottom: spacing.lg },
+  error: { ...type.small, color: colors.error },
+  signupRow: { alignItems: 'center', marginTop: spacing.xl },
+  signupText: { ...type.small, color: colors.muted },
 });
-
-

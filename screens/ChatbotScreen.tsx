@@ -1,9 +1,10 @@
 import { getAuth } from 'firebase/auth';
 import { collection, doc, limitToLast, onSnapshot, orderBy, query, serverTimestamp, setDoc } from 'firebase/firestore';
 import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, KeyboardAvoidingView, Platform, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, FlatList, KeyboardAvoidingView, Platform, StyleSheet, Text, TextInput, TouchableOpacity, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { db } from '../firebase/firebaseConfig';
+import { colors, radius, spacing, type } from '../theme';
 import { isConversationMessage, MAX_MESSAGE_CHARACTERS, mergeMessages, readChildProfile, type ChatMessage, type ChildProfile } from '../utils/chatContext';
 import { runChatTurn, type ChatTurn } from '../utils/chatTurn';
 import { ChatRequestError, getChatConfiguration, queryGPT } from '../utils/queryGPT';
@@ -27,6 +28,8 @@ export default function ChatbotScreen() {
   const failedTurnRef = useRef<ChatTurn | null>(null);
   const confirmedIdsRef = useRef(new Set<string>());
   const list = useRef<FlatList<ChatMessage>>(null);
+  const composer = useRef<TextInput>(null);
+  const nearBottom = useRef(true);
 
   useEffect(() => {
     mounted.current = true;
@@ -186,29 +189,59 @@ export default function ChatbotScreen() {
     void sendTurn(turn);
   };
 
+  const handleScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+    nearBottom.current = contentSize.height - contentOffset.y - layoutMeasurement.height < 100;
+  };
+
+  const examples = [
+    'What might help with a noisy place?',
+    'How can I prepare for a change in routine?',
+    'What can I ask at our next support meeting?',
+  ];
+
   return (
-    <SafeAreaView style={styles.safeArea} edges={['bottom']}>
+    <SafeAreaView style={styles.safeArea} edges={['top']}>
       <KeyboardAvoidingView style={styles.container} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <View style={styles.header}>
+          <View style={styles.headerInner}>
+            <Text accessibilityRole="header" style={styles.title}>Hands Assistant</Text>
+            <Text style={styles.subtitle}>A place to think through your next step.</Text>
+          </View>
+        </View>
         <FlatList
           ref={list}
           data={messages}
           keyExtractor={item => item.id}
           contentContainerStyle={styles.messageList}
           keyboardShouldPersistTaps="handled"
-          onContentSizeChange={() => list.current?.scrollToEnd({ animated: true })}
+          onScroll={handleScroll}
+          scrollEventThrottle={100}
+          onContentSizeChange={() => { if (nearBottom.current) list.current?.scrollToEnd({ animated: false }); }}
           renderItem={({ item }) => (
             <View style={[styles.messageContainer, item.sender === 'user' ? styles.userMessage : styles.botMessage]}>
+              <Text style={styles.senderLabel}>{item.sender === 'user' ? 'You' : 'Hands Assistant'}</Text>
               <Text style={styles.messageText} selectable>{item.text}</Text>
             </View>
           )}
-          ListEmptyComponent={ready ? <Text style={styles.status}>Hi, I’m Hands Assistant. How can I support you and your child today?</Text> : null}
-          ListFooterComponent={isSending ? <View style={styles.loading}><ActivityIndicator color="#0f4c75" /><Text style={styles.status}>Working on your message…</Text></View> : null}
+          ListEmptyComponent={ready ? (
+            <View style={styles.emptyCard}>
+              <Text style={styles.emptyTitle}>Where would you like to start?</Text>
+              <Text style={styles.emptyText}>Ask about a situation on your mind, or use one of these examples to begin.</Text>
+              {examples.map(question => (
+                <TouchableOpacity key={question} accessibilityRole="button" accessibilityLabel={`Use example: ${question}`} onPress={() => { setInput(question); composer.current?.focus(); }} style={styles.exampleButton}>
+                  <Text style={styles.exampleText}>{question}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          ) : null}
+          ListFooterComponent={isSending ? <View style={styles.loading}><ActivityIndicator color={colors.primary} /><Text style={styles.status}>Hands Assistant is working on your reply…</Text></View> : null}
         />
         {!ready && !loadError && <Text style={styles.status}>Loading your profile and conversation…</Text>}
         {loadError && (
           <View style={styles.errorBox}>
             <Text accessibilityRole="alert" style={styles.errorText}>{loadError}</Text>
-            <TouchableOpacity accessibilityRole="button" disabled={isSending} onPress={() => setReload(value => value + 1)} style={styles.retryButton}>
+            <TouchableOpacity accessibilityRole="button" accessibilityState={{ disabled: isSending }} disabled={isSending} onPress={() => setReload(value => value + 1)} style={styles.retryButton}>
               <Text style={styles.retryText}>Retry loading</Text>
             </TouchableOpacity>
           </View>
@@ -216,26 +249,33 @@ export default function ChatbotScreen() {
         {sendError && (
           <View style={styles.errorBox}>
             <Text accessibilityRole="alert" style={styles.errorText}>{sendError}</Text>
-            {failedTurn && <TouchableOpacity accessibilityRole="button" disabled={!ready || isSending} onPress={() => void sendTurn(failedTurn)} style={styles.retryButton}>
+            {failedTurn && <TouchableOpacity accessibilityRole="button" accessibilityState={{ disabled: !ready || isSending }} disabled={!ready || isSending} onPress={() => void sendTurn(failedTurn)} style={styles.retryButton}>
               <Text style={styles.retryText}>{failedTurn.assistant ? 'Retry saving answer' : 'Retry message'}</Text>
             </TouchableOpacity>}
           </View>
         )}
-        <View style={styles.inputContainer}>
-          <TextInput
-            style={styles.textInput}
-            accessibilityLabel="Message Hands Assistant"
-            placeholder="Type your message…"
-            value={input}
-            onChangeText={setInput}
-            onSubmitEditing={handleSend}
-            editable={canSend}
-            maxLength={MAX_MESSAGE_CHARACTERS}
-            returnKeyType="send"
-          />
-          <TouchableOpacity accessibilityRole="button" accessibilityLabel="Send message" disabled={!canSend || !input.trim()} onPress={handleSend} style={[styles.sendButton, (!canSend || !input.trim()) && styles.disabled]}>
-            <Text style={styles.sendText}>Send</Text>
-          </TouchableOpacity>
+        <View style={styles.composerArea}>
+          <View style={styles.composerInner}>
+            <Text style={styles.composerLabel}>Your message</Text>
+            <View style={styles.inputContainer}>
+              <TextInput
+                ref={composer}
+                style={styles.textInput}
+                accessibilityLabel="Message Hands Assistant"
+                placeholder="Write a message…"
+                placeholderTextColor={colors.muted}
+                value={input}
+                onChangeText={setInput}
+                onSubmitEditing={handleSend}
+                editable={canSend}
+                maxLength={MAX_MESSAGE_CHARACTERS}
+                returnKeyType="send"
+              />
+              <TouchableOpacity accessibilityRole="button" accessibilityLabel="Send message" accessibilityState={{ disabled: !canSend || !input.trim(), busy: isSending }} disabled={!canSend || !input.trim()} onPress={handleSend} style={[styles.sendButton, (!canSend || !input.trim()) && styles.disabled]}>
+                <Text style={styles.sendText}>Send</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
         </View>
       </KeyboardAvoidingView>
     </SafeAreaView>
@@ -243,22 +283,35 @@ export default function ChatbotScreen() {
 }
 
 const styles = StyleSheet.create({
-  safeArea: { flex: 1 },
-  container: { flex: 1, backgroundColor: '#f6f8fa' },
-  messageList: { padding: 16, paddingBottom: 24, flexGrow: 1 },
-  messageContainer: { padding: 12, borderRadius: 12, marginVertical: 4, maxWidth: '85%' },
-  userMessage: { alignSelf: 'flex-end', backgroundColor: '#cce5ff' },
-  botMessage: { alignSelf: 'flex-start', backgroundColor: '#e8e8e8' },
-  messageText: { fontSize: 16, lineHeight: 23 },
-  status: { color: '#526570', padding: 12, fontSize: 15 },
-  loading: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12 },
-  errorBox: { backgroundColor: '#fff2ee', padding: 12 },
-  errorText: { color: '#922d20', fontSize: 14 },
-  retryButton: { paddingVertical: 12, alignSelf: 'flex-start' },
-  retryText: { color: '#0f4c75', fontWeight: '600' },
-  inputContainer: { flexDirection: 'row', padding: 12, backgroundColor: '#fff', borderTopWidth: 1, borderColor: '#ccc' },
-  textInput: { flex: 1, fontSize: 16, padding: 8, backgroundColor: '#f1f1f1', borderRadius: 8 },
-  sendButton: { marginLeft: 8, backgroundColor: '#0f4c75', paddingVertical: 10, paddingHorizontal: 16, borderRadius: 8, justifyContent: 'center' },
-  sendText: { color: 'white', fontWeight: 'bold' },
-  disabled: { opacity: 0.45 },
+  safeArea: { flex: 1, backgroundColor: colors.background },
+  container: { flex: 1 },
+  header: { backgroundColor: colors.surface, borderBottomWidth: 1, borderBottomColor: colors.border, alignItems: 'center', paddingHorizontal: spacing.xl, paddingVertical: spacing.lg },
+  headerInner: { width: '100%', maxWidth: 900 },
+  title: { ...type.heading, color: colors.text },
+  subtitle: { ...type.small, color: colors.muted, marginTop: spacing.xs },
+  messageList: { width: '100%', maxWidth: 900, alignSelf: 'center', padding: spacing.lg, paddingBottom: spacing.xl, flexGrow: 1 },
+  messageContainer: { padding: spacing.lg, borderRadius: radius.md, marginVertical: spacing.xs, maxWidth: '86%' },
+  userMessage: { alignSelf: 'flex-end', backgroundColor: colors.primarySoft, borderBottomRightRadius: spacing.xs },
+  botMessage: { alignSelf: 'flex-start', backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1, borderBottomLeftRadius: spacing.xs },
+  senderLabel: { ...type.small, color: colors.primary, fontWeight: '700', marginBottom: spacing.xs },
+  messageText: { ...type.body, color: colors.text },
+  status: { ...type.small, color: colors.muted, padding: spacing.md },
+  loading: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: spacing.md, paddingVertical: spacing.sm, alignSelf: 'center', width: '100%', maxWidth: 900 },
+  emptyCard: { alignSelf: 'center', width: '100%', maxWidth: 540, backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1, borderRadius: radius.lg, padding: spacing.xl, marginTop: spacing.xxl },
+  emptyTitle: { ...type.heading, color: colors.text, marginBottom: spacing.sm },
+  emptyText: { ...type.body, color: colors.muted, marginBottom: spacing.lg },
+  exampleButton: { minHeight: 48, justifyContent: 'center', backgroundColor: colors.surfaceSoft, borderRadius: radius.sm, paddingHorizontal: spacing.lg, paddingVertical: spacing.md, marginTop: spacing.sm },
+  exampleText: { ...type.small, color: colors.primary, fontWeight: '600' },
+  errorBox: { backgroundColor: colors.errorSoft, padding: spacing.md, alignSelf: 'center', width: '100%', maxWidth: 900 },
+  errorText: { ...type.small, color: colors.error },
+  retryButton: { minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start', paddingHorizontal: spacing.sm },
+  retryText: { ...type.label, color: colors.primary },
+  composerArea: { backgroundColor: colors.surface, borderTopWidth: 1, borderTopColor: colors.border, alignItems: 'center', paddingHorizontal: spacing.lg, paddingVertical: spacing.md },
+  composerInner: { width: '100%', maxWidth: 900 },
+  composerLabel: { ...type.small, fontWeight: '700', color: colors.text, marginBottom: spacing.sm },
+  inputContainer: { flexDirection: 'row', alignItems: 'center' },
+  textInput: { flex: 1, minHeight: 48, ...type.body, color: colors.text, paddingHorizontal: spacing.lg, backgroundColor: colors.background, borderColor: colors.border, borderWidth: 1, borderRadius: radius.sm },
+  sendButton: { marginLeft: spacing.sm, minHeight: 48, minWidth: 70, backgroundColor: colors.primary, paddingHorizontal: spacing.lg, borderRadius: radius.sm, justifyContent: 'center', alignItems: 'center' },
+  sendText: { ...type.label, color: colors.surface },
+  disabled: { opacity: 0.5 },
 });

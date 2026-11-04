@@ -28,6 +28,12 @@ function loadChatScreen(services) {
     '../utils/chatContext': chatContext,
     '../utils/chatTurn': chatTurn,
     '../utils/queryGPT': services.queryGPT,
+    '../theme': {
+      colors: new Proxy({}, { get: () => '#234' }),
+      spacing: new Proxy({}, { get: () => 8 }),
+      radius: new Proxy({}, { get: () => 12 }),
+      type: new Proxy({}, { get: () => ({}) }),
+    },
   };
   const instance = new Module(file, module);
   instance.filename = file;

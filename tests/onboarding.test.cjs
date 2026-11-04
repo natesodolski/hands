@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { buildQuestionnaireData, createOnboardingLoader, getAuthErrorMessage } = require('../.test-build/onboarding');
+const { draftFromQuestionnaire } = require('../.test-build/questionnaireDraft');
 
 function draft(overrides = {}) {
   return {
@@ -51,6 +52,31 @@ test('questionnaire keeps plain-text answers and meaningful Yes without entered 
   assert.match(result.verbal, /reported/);
   assert.match(result.medication, /reported/);
   assert.match(result.behavior, /reported/);
+});
+
+test('saved questionnaire answers can be reopened and saved without losing existing fields', () => {
+  const original = buildQuestionnaireData(draft({
+    hasSensoryIssues: true, sensoryDetails: ' Loud hand dryers ', verbal: false,
+    medication: true, medicationDetails: ' Morning medicine ', behavior: true,
+    behaviorDetails: ' Needs quiet time ', medicalIssues: false,
+    medicalIssuesDetails: 'Migraines\nDiscussed with clinician',
+  }));
+  const restored = draftFromQuestionnaire(original);
+  assert.equal(restored.hasSensoryIssues, true);
+  assert.equal(restored.verbal, false);
+  assert.equal(restored.medicalIssues, false);
+  assert.equal(restored.medicalIssuesDetails, 'Migraines\nDiscussed with clinician');
+  assert.deepEqual(buildQuestionnaireData(restored), original);
+});
+
+test('generated questionnaire fallback text stays out of editable detail fields', () => {
+  const restored = draftFromQuestionnaire(buildQuestionnaireData(draft({
+    hasSensoryIssues: true, verbal: true, medication: false, behavior: true,
+  })));
+  assert.equal(restored.sensoryDetails, '');
+  assert.equal(restored.verbalDetails, '');
+  assert.equal(restored.medicationDetails, '');
+  assert.equal(restored.behaviorDetails, '');
 });
 
 test('a slow profile response from a previous account cannot replace the new session', async () => {
