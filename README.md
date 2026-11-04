@@ -24,7 +24,7 @@ The project uses React Navigation throughout:
 
 - Signed-out users see the Login and Signup stack.
 - All signed-in users enter the Home and Hands Assistant tabs.
-- Home shows whether a child profile is saved and opens the questionnaire for adding or updating it.
+- Home shows whether a child profile is saved and opens Child Profile for review. That screen opens the existing questionnaire to create or update the profile.
 - Signing out returns to the authentication stack automatically.
 
 On native devices, Firebase Auth is configured with AsyncStorage to preserve the signed-in session across app restarts. On web, Firebase uses browser persistence. A profile read failure shows a retry action on Home; it does not treat a network failure as a missing questionnaire or block tab access.
@@ -33,7 +33,7 @@ On native devices, Firebase Auth is configured with AsyncStorage to preserve the
 
 ## Interface
 
-`theme/index.ts` holds shared colors, spacing, and type styles. Reusable buttons, labeled inputs, cards, and Yes/No controls live in `components/`. The questionnaire has five steps, loads existing answers before editing, and saves only when the user selects **Save profile**. Its Firestore field names and `users/{uid}.questionnaire` location are unchanged. There is no autosave.
+`theme/index.ts` holds shared colors, spacing, and type styles. Reusable buttons, labeled inputs, cards, and Yes/No controls live in `components/`. Child Profile shows all saved questionnaire answers and refreshes after a save. The existing five-step questionnaire loads saved answers before editing and saves only when the user selects **Save Profile Changes** (or **Save profile** when creating). It writes to `users/{uid}.questionnaire` and adds an `updatedAt` server timestamp. There is no autosave.
 
 ## Security note
 
