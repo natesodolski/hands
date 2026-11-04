@@ -30,6 +30,8 @@ firebase-debug.log
 firestore-debug.log
 firebase-export-*/
 .firebase-emulator-data/
+functions/lib/
+functions/.secret.local
 
 # macOS
 .DS_Store
