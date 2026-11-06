@@ -10,5 +10,5 @@
     "rootDir": "../utils",
     "outDir": "../.test-build"
   },
-  "include": ["../utils/chatContext.ts", "../utils/chatTurn.ts", "../utils/onboarding.ts", "../utils/questionnaireDraft.ts"]
+  "include": ["../utils/chatContext.ts", "../utils/chatTurn.ts", "../utils/onboarding.ts", "../utils/questionnaireDraft.ts", "../utils/profileDisplay.ts"]
 }

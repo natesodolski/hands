@@ -37,7 +37,7 @@ export default function HomeScreen() {
     }, () => setProfileStatus('error'));
   }, [uid, reload]);
 
-  const openQuestionnaire = () => navigation.getParent<NativeStackNavigationProp<RootStackParamList>>()?.navigate('Questionnaire');
+  const openChildProfile = () => navigation.getParent<NativeStackNavigationProp<RootStackParamList>>()?.navigate('ChildProfile');
 
   const handleLogout = async () => {
     if (signingOut.current) return;
@@ -72,7 +72,7 @@ export default function HomeScreen() {
                   <AppButton label="Retry status" variant="text" onPress={() => setReload(value => value + 1)} />
                 </View>
               )}
-              <AppButton label={profileStatus === 'saved' ? 'Update child profile' : 'Open child profile'} onPress={openQuestionnaire} style={styles.cardAction} />
+              <AppButton label="Review Child Profile" onPress={openChildProfile} style={styles.cardAction} />
             </SectionCard>
 
             <SectionCard title="Hands Assistant" style={styles.featureCard}>

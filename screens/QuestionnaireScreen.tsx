@@ -1,7 +1,7 @@
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { getAuth } from 'firebase/auth';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -15,6 +15,7 @@ import type { RootStackParamList } from '../navigation/RootNavigator';
 import { colors, spacing, type } from '../theme';
 import { buildQuestionnaireData, type QuestionnaireDraft } from '../utils/onboarding';
 import { draftFromQuestionnaire, emptyQuestionnaireDraft } from '../utils/questionnaireDraft';
+import { isQuestionnaire } from '../utils/profileDisplay';
 
 const steps = ['About your child', 'Communication and senses', 'Daily life', 'Health', 'Review'];
 
@@ -26,6 +27,8 @@ function yesNo(value: boolean | null) { return value === null ? 'Not answered' :
 
 export default function QuestionnaireScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+  const route = useRoute<RouteProp<RootStackParamList, 'Questionnaire'>>();
+  const editing = route.params?.mode === 'edit';
   const uid = getAuth(firebaseApp).currentUser?.uid;
   const [draft, setDraft] = useState<QuestionnaireDraft>({ ...emptyQuestionnaireDraft });
   const [step, setStep] = useState(0);
@@ -34,7 +37,6 @@ export default function QuestionnaireScreen() {
   const [reload, setReload] = useState(0);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
-  const [saved, setSaved] = useState(false);
   const savingRef = useRef(false);
   const scrollRef = useRef<ScrollView>(null);
 
@@ -44,12 +46,17 @@ export default function QuestionnaireScreen() {
     setLoading(true);
     setLoadError('');
     getDoc(doc(db, 'users', uid)).then(snapshot => {
-      if (active) { setDraft(draftFromQuestionnaire(snapshot.data()?.questionnaire)); setLoading(false); }
+      if (active) {
+        const questionnaire = snapshot.data()?.questionnaire;
+        if (editing && !isQuestionnaire(questionnaire)) setLoadError('There is no saved child profile to update. Return to Child Profile to create one.');
+        else setDraft(draftFromQuestionnaire(questionnaire));
+        setLoading(false);
+      }
     }).catch(() => {
       if (active) { setLoadError('We could not load the saved profile. Check your connection and retry before editing.'); setLoading(false); }
     });
     return () => { active = false; };
-  }, [uid, reload]);
+  }, [uid, reload, editing]);
 
   useEffect(() => { scrollRef.current?.scrollTo({ y: 0, animated: false }); }, [step]);
 
@@ -61,14 +68,14 @@ export default function QuestionnaireScreen() {
   const handleSubmit = async () => {
     if (savingRef.current) return;
     const user = getAuth(firebaseApp).currentUser;
-    if (!user) { setSaveError('Please sign in again before saving the child profile.'); return; }
+    if (!user || user.uid !== uid) { setSaveError('Please sign in again before saving the child profile.'); return; }
     savingRef.current = true;
     setSaving(true);
     setSaveError('');
     try {
       const data = buildQuestionnaireData(draft);
-      await setDoc(doc(db, 'users', user.uid), { questionnaire: { ...data, timestamp: new Date() } }, { merge: true });
-      setSaved(true);
+      await setDoc(doc(db, 'users', user.uid), { questionnaire: { ...data, timestamp: new Date(), updatedAt: serverTimestamp() } }, { merge: true });
+      navigation.popTo('ChildProfile', { updated: true });
     } catch {
       setSaveError('Could not save the child profile. Check your connection and try again. Your answers are still here.');
     } finally {
@@ -139,20 +146,6 @@ export default function QuestionnaireScreen() {
     }
   };
 
-  if (saved) {
-    return (
-      <SafeAreaView style={styles.safeArea} edges={['bottom']}>
-        <View style={styles.center}>
-          <View style={styles.successCard}>
-            <Text accessibilityRole="header" style={styles.title}>Child profile saved</Text>
-            <Text style={styles.subtitle}>Your answers are saved to your account. You can return to update them whenever you need to.</Text>
-            <AppButton label="Return home" onPress={() => navigation.goBack()} />
-          </View>
-        </View>
-      </SafeAreaView>
-    );
-  }
-
   if (loading || loadError) {
     return (
       <SafeAreaView style={styles.safeArea} edges={['bottom']}>
@@ -175,7 +168,7 @@ export default function QuestionnaireScreen() {
         <ScrollView ref={scrollRef} contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
           <View style={styles.content}>
             <Text style={styles.eyebrow}>CHILD PROFILE</Text>
-            <Text style={styles.title}>Tell us about your child</Text>
+            <Text style={styles.title}>{editing ? 'Update your child profile' : 'Tell us about your child'}</Text>
             <Text style={styles.subtitle}>Share only what feels useful. Every question is optional, and you can update your answers later.</Text>
             <View accessibilityRole="progressbar" accessibilityLabel="Questionnaire progress" accessibilityValue={{ min: 1, max: steps.length, now: step + 1 }} style={styles.progressRow}>
               {steps.map((name, index) => <View key={name} style={[styles.progressSegment, index <= step && styles.progressComplete]} />)}
@@ -185,7 +178,7 @@ export default function QuestionnaireScreen() {
             {!!saveError && <View style={styles.errorBox}><Text accessibilityRole="alert" style={styles.error}>{saveError}</Text></View>}
             <View style={styles.actions}>
               {step > 0 && <AppButton label="Back" variant="secondary" disabled={saving} onPress={() => setStep(value => value - 1)} style={styles.action} />}
-              <AppButton label={step === steps.length - 1 ? 'Save profile' : 'Continue'} loading={saving} onPress={() => step === steps.length - 1 ? void handleSubmit() : setStep(value => value + 1)} style={styles.action} />
+              <AppButton label={step === steps.length - 1 ? editing ? 'Save Profile Changes' : 'Save profile' : 'Continue'} loading={saving} onPress={() => step === steps.length - 1 ? void handleSubmit() : setStep(value => value + 1)} style={styles.action} />
             </View>
           </View>
         </ScrollView>

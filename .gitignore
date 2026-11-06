@@ -28,6 +28,8 @@ yarn-debug.*
 yarn-error.*
 firebase-debug.log
 firestore-debug.log
+firebase-export-*/
+.firebase-emulator-data/
 
 # macOS
 .DS_Store

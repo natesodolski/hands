@@ -15,7 +15,9 @@ Set `EXPO_PUBLIC_FIREBASE_API_KEY` in an ignored local `.env` file or your build
 
 ## Navigation and profiles
 
-Signed-out users see Login and Signup. Signed-in users see Home and Hands Assistant. Home opens the five-step questionnaire; it saves only when the user selects **Save profile**. The answers remain in `users/{uid}.questionnaire`. Web authentication uses browser persistence, and native authentication uses AsyncStorage.
+Signed-out users see Login and Signup. Signed-in users see Home and Hands Assistant. Home opens Child Profile to review saved answers and create or edit a profile through the five-step questionnaire. The questionnaire saves only when the user selects **Save profile** or **Save Profile Changes**. It writes to `users/{uid}.questionnaire` with an `updatedAt` server timestamp; there is no autosave. Child Profile refreshes after a save. Web authentication uses browser persistence, and native authentication uses AsyncStorage.
+
+A profile read failure shows a retry action on Home and does not block access to the tabs. Signing out returns to the authentication stack.
 
 `index.ts` starts Expo. `navigation/RootNavigator.tsx` owns authentication and navigation; `navigation/BottomTabs.tsx` owns the main tabs. `theme/` and `components/` hold shared UI.
 
@@ -34,30 +36,31 @@ The assistant gives supportive educational information, acknowledges uncertainty
 
 ## One-time setup — run manually
 
-These steps require your own OpenAI and Firebase account access. Do not put an OpenAI key in Expo source, `.env`, `.env.example`, `app.json`, Firestore, or chat.
+These steps require OpenAI and Firebase account access. Do not put an OpenAI key in Expo source, `.env`, `.env.example`, `app.json`, Firestore, or chat.
 
-1. In the [OpenAI API dashboard](https://platform.openai.com/), create a separate project named **`hands-development`**. Create a project-scoped secret API key there, set an appropriate project budget and model access, and keep the key outside the repository. OpenAI's [project API reference](https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/projects/methods/create) and [quickstart](https://developers.openai.com/api/docs/quickstart) describe project creation and key setup. Account access and available models are controlled by your OpenAI organization.
-2. Sign in to the Firebase CLI and associate this checkout with the Firebase project used by the app. Check the project ID before setting secrets or deploying. The current client configuration points to `hands-8adf2`.
-
-   ```powershell
-   firebase login
-   firebase use --add
-   firebase use
-   ```
-
-3. In the repository root, enter the project key directly into Firebase's interactive Secret Manager prompt. The value is never supplied as a command argument or committed file.
+1. Choose an existing OpenAI API key or create a project-scoped key in the [OpenAI API dashboard](https://platform.openai.com/). Confirm the project has access to the configured model and an appropriate budget. Keep the key outside the repository.
+2. Sign in to the Firebase CLI and confirm access to the `hands-8adf2` project before setting secrets or deploying.
 
    ```powershell
-   firebase functions:secrets:set OPENAI_API_KEY
+   npx --yes firebase-tools@latest login
+   npx --yes firebase-tools@latest projects:list
    ```
 
-4. Verify that Firebase Authentication, Firestore, Cloud Functions, Secret Manager, and billing needed for this project are enabled. Keep Firestore rules scoped to each authenticated user's own `users/{uid}` data. Then deploy the function:
+3. Upgrade the Firebase project to the Blaze plan if needed, then enable Cloud Functions and Secret Manager. Keep Firestore rules scoped to each authenticated user's own `users/{uid}` data.
+
+4. In the repository root, enter the chosen key directly into Firebase's interactive Secret Manager prompt. The value is never supplied as a command argument or committed file.
 
    ```powershell
-   firebase deploy --only functions:askHandsAssistant
+   npx --yes firebase-tools@latest functions:secrets:set OPENAI_API_KEY --project hands-8adf2
    ```
 
-5. Start Expo with `EXPO_PUBLIC_FIREBASE_EMULATORS=false` (the default). Sign in and use the chatbot. Firebase callable requests use the same `us-central1` region as the function.
+5. Deploy the function:
+
+   ```powershell
+   npx --yes firebase-tools@latest deploy --only functions:askHandsAssistant --project hands-8adf2
+   ```
+
+6. Start Expo with `EXPO_PUBLIC_FIREBASE_EMULATORS=false` (the default). Sign in and use the chatbot. Firebase callable requests use the same `us-central1` region as the function.
 
 The server package is in `functions/`; its lockfile is included in this change. `firebase.json` builds TypeScript before deployment. `.firebaserc` selects the `hands-8adf2` Firebase project, so verify the selected project before using live Firebase commands. [Firebase callable functions](https://firebase.google.com/docs/functions/callable), [TypeScript setup](https://firebase.google.com/docs/functions/typescript), and [Secret Manager binding](https://firebase.google.com/docs/functions/config-env) are the relevant setup references.
 
@@ -70,6 +73,15 @@ npm run emulators
 ```
 
 This command builds Functions TypeScript before starting Firebase. The emulator executes `functions/lib/index.js` from the `main` field in `functions/package.json`, so restarting an already running emulator without rebuilding can serve old JavaScript. Stop the old emulator with Ctrl+C before running the command again. Firebase's Functions emulator sets `FUNCTIONS_EMULATOR=true` and can set `K_REVISION=1`; `K_REVISION` alone cannot distinguish production. The mock guard also accepts the emulator hub indicator and rejects a Cloud Run runtime with `K_CONFIGURATION`.
+
+To keep emulator accounts and Firestore data across restarts, export data on the first run, then import and export it on later runs:
+
+```powershell
+npm run emulators -- --export-on-exit=./.firebase-emulator-data
+npm run emulators -- --import=./.firebase-emulator-data --export-on-exit=./.firebase-emulator-data
+```
+
+Stop the emulator with Ctrl+C and let the export finish before starting it again. The export directory is ignored by Git.
 
 Copy the safe Functions example to its ignored local configuration file:
 
@@ -104,7 +116,7 @@ Copy `.env.example` to `.env`, set `EXPO_PUBLIC_FIREBASE_EMULATORS=true`, and re
 
 ## Rotate or revoke the development key — run manually
 
-Create a new key in the `hands-development` OpenAI project, run `firebase functions:secrets:set OPENAI_API_KEY` again, and redeploy `askHandsAssistant` so instances receive the new version. Then revoke the old key in the OpenAI dashboard. If an old real key was ever placed in an `EXPO_PUBLIC_*` variable or published bundle, revoke it immediately; removing the source does not invalidate previously distributed bundles. See [Firebase secret rotation](https://firebase.google.com/docs/functions/config-env) and the [OpenAI API dashboard](https://platform.openai.com/).
+Create a new key in the OpenAI project, run `firebase functions:secrets:set OPENAI_API_KEY` again, and redeploy `askHandsAssistant` so instances receive the new version. Then revoke the old key in the OpenAI dashboard. If an old real key was ever placed in an `EXPO_PUBLIC_*` variable or published bundle, revoke it immediately; removing the source does not invalidate previously distributed bundles. See [Firebase secret rotation](https://firebase.google.com/docs/functions/config-env) and the [OpenAI API dashboard](https://platform.openai.com/).
 
 ## Checks
 
@@ -126,4 +138,4 @@ The automated tests use mocks and do not call OpenAI or Firebase. The manual che
 5. Missing backend secret: in live emulator mode, use a test Firebase project without the secret; see a generic error and a non-sensitive server diagnostic.
 6. Web and mobile: check browser, Android Emulator, iOS Simulator, and any physical device you support. Ensure emulator host settings match the device and that production mode reaches the deployed callable.
 
-This branch provides the secure chatbot foundation only. PDF upload, vector search, and RAG belong in a later branch.
+PDF upload, vector search, and RAG remain future work.

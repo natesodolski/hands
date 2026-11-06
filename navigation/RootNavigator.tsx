@@ -6,6 +6,7 @@ import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 
 import AppButton from '../components/AppButton';
 import { firebaseApp } from '../firebase/firebaseConfig';
+import ChildProfileScreen from '../screens/ChildProfileScreen';
 import LoginScreen from '../screens/LoginScreen';
 import QuestionnaireScreen from '../screens/QuestionnaireScreen';
 import SignupScreen from '../screens/SignupScreen';
@@ -20,7 +21,8 @@ export type AuthStackParamList = {
 
 export type RootStackParamList = {
   MainTabs: undefined;
-  Questionnaire: undefined;
+  ChildProfile: { updated?: boolean } | undefined;
+  Questionnaire: { mode: 'create' | 'edit' };
 };
 
 type Session = { status: 'loading' } | { status: 'signedOut' } | { status: 'ready'; user: User } | { status: 'error'; message: string };
@@ -41,6 +43,7 @@ function AppNavigator() {
   return (
     <AppStack.Navigator initialRouteName="MainTabs" screenOptions={{ headerTintColor: colors.primary, headerStyle: { backgroundColor: colors.background }, headerShadowVisible: false }}>
       <AppStack.Screen name="MainTabs" component={BottomTabs} options={{ headerShown: false }} />
+      <AppStack.Screen name="ChildProfile" component={ChildProfileScreen} options={{ title: 'Child Profile' }} />
       <AppStack.Screen name="Questionnaire" component={QuestionnaireScreen} options={{ title: 'Child profile' }} />
     </AppStack.Navigator>
   );
