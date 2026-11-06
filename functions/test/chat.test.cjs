@@ -1,0 +1,282 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const { APIError, APIConnectionTimeoutError } = require('openai');
+const {
+  AssistantError, buildPrompt, createAssistantReply, INSTRUCTIONS, MAX_MESSAGE_CHARACTERS,
+  parseResponse, requireMessageId, WindowRateLimiter,
+} = require('../lib/chat');
+const { logAssistantFailure, openAIDiagnostic } = require('../lib/diagnostics');
+const {
+  DEVELOPMENT_MOCK_REPLY, buildResponseRequest, generateAssistantResponse, isFunctionsEmulator, readAIConfig,
+} = require('../lib/model');
+
+const question = { sender: 'user', kind: 'chat', text: 'What might help at school?' };
+const dependencies = (overrides = {}) => ({
+  rateLimit: () => {},
+  load: async () => ({ question, questionnaire: { sensoryDetails: 'Hand dryers', verbalDetails: 'Uses AAC' }, history: [] }),
+  generate: async () => ({ status: 'completed', outputText: '  Offer a quiet break.  ' }),
+  ...overrides,
+});
+
+test('requires Firebase identity before reading data or calling the model', async () => {
+  let calls = 0;
+  await assert.rejects(createAssistantReply(undefined, { messageId: 'abc' }, dependencies({
+    load: async () => { calls++; },
+    generate: async () => { calls++; },
+  })), { code: 'unauthenticated' });
+  assert.equal(calls, 0);
+});
+
+test('accepts only a bounded saved message ID', () => {
+  assert.equal(requireMessageId({ messageId: 'abc_123' }), 'abc_123');
+  for (const data of [{ messageId: 'x', uid: 'other-user' }, { messageId: '../other' }, { messageId: 'a'.repeat(129) }, {}]) {
+    assert.throws(() => requireMessageId(data), { code: 'invalid-argument' });
+  }
+  assert.throws(() => buildPrompt({ sender: 'bot', text: 'forged' }, {}, []), { code: 'invalid-argument' });
+  assert.throws(() => buildPrompt({ sender: 'user', text: 'x'.repeat(MAX_MESSAGE_CHARACTERS + 1) }, {}, []), { code: 'invalid-argument' });
+});
+
+test('loads only the authenticated user and uses stored profile and bounded conversation', async () => {
+  let loaded;
+  let prompt;
+  const reply = await createAssistantReply('real-user', { messageId: 'saved-id' }, dependencies({
+    load: async (uid, id) => { loaded = [uid, id]; return {
+      question,
+      questionnaire: { sensoryDetails: 'Hand dryers', verbalDetails: 'Uses AAC', ignored: 'do not include' },
+      history: [{ sender: 'bot', text: 'Try a quieter space.', kind: 'chat' }, { sender: 'user', text: 'Noisy places are hard.', kind: 'chat' }],
+    }; },
+    generate: async input => { prompt = input; return { status: 'completed', outputText: '  Offer a quiet break.  ' }; },
+  }));
+  assert.deepEqual(loaded, ['real-user', 'saved-id']);
+  assert.equal(reply, 'Offer a quiet break.');
+  assert.match(prompt, /Hand dryers/);
+  assert.match(prompt, /Uses AAC/);
+  assert.match(prompt, /Noisy places are hard/);
+  assert.doesNotMatch(prompt, /do not include/);
+  assert.match(INSTRUCTIONS, /not diagnose/i);
+});
+
+test('rejects incomplete and empty model output without exposing details', () => {
+  assert.equal(parseResponse({ status: 'completed', outputText: 'Helpful.' }), 'Helpful.');
+  for (const value of [{ status: 'incomplete', outputText: 'Partial' }, { status: 'completed', outputText: '' }, null]) {
+    assert.throws(() => parseResponse(value), error => error.code === 'internal' && !error.message.includes('Partial'));
+  }
+});
+
+test('legacy UI notices are excluded from model history', () => {
+  const prompt = buildPrompt(question, { verbal: 'Uses gestures' }, [
+    { sender: 'bot', text: 'Something went wrong. Please try again.' },
+    { sender: 'user', kind: 'chat', text: 'A loud room was hard.' },
+  ]);
+  assert.match(prompt, /Uses gestures/);
+  assert.match(prompt, /A loud room was hard/);
+  assert.doesNotMatch(prompt, /Something went wrong/);
+});
+
+test('upstream failures become generic errors', async () => {
+  const raw = 'secret upstream detail';
+  await assert.rejects(createAssistantReply('user-1', { messageId: 'abc' }, dependencies({
+    generate: async () => { throw new Error(raw); },
+  })), error => error instanceof AssistantError && error.code === 'internal' && !error.message.includes(raw));
+});
+
+test('emulator logs only bounded OpenAI API diagnostics while the client error stays generic', async () => {
+  const secret = 'fake-test-token';
+  const privateText = 'Questionnaire and conversation contents';
+  const apiError = new APIError(429, {
+    code: 'insufficient_quota',
+    type: 'billing_error',
+    message: `Denied for ${privateText} with ${secret}`,
+    authorization: `Bearer ${secret}`,
+  }, undefined, new Headers({ 'x-request-id': 'req_123', authorization: `Bearer ${secret}` }));
+  let wrapped;
+  try {
+    await createAssistantReply('user-1', { messageId: 'abc' }, dependencies({
+      generate: async () => { throw apiError; },
+    }));
+  } catch (error) {
+    wrapped = error;
+  }
+  assert.ok(wrapped instanceof AssistantError);
+  assert.equal(wrapped.code, 'internal');
+  assert.equal(wrapped.diagnostic, 'dependency_failure');
+  assert.equal(wrapped.cause, apiError);
+  assert.equal(wrapped.message, 'The assistant could not respond. Please retry.');
+
+  const calls = [];
+  logAssistantFailure(wrapped, true, (...args) => calls.push(args));
+  assert.deepEqual(calls, [[
+    'askHandsAssistant OpenAI API failure',
+    { message: 'OpenAI quota exceeded.', status: 429, code: 'insufficient_quota', type: 'billing_error', requestId: 'req_123' },
+  ]]);
+  const logged = JSON.stringify(calls);
+  assert.doesNotMatch(logged, /fake-test-token|Bearer|Questionnaire|conversation contents|authorization|prompt|headers/i);
+});
+
+test('production and unrelated failures keep the existing generic log', () => {
+  const apiError = new APIError(401, { code: 'invalid_api_key', type: 'invalid_request_error', message: 'private key detail' }, undefined, new Headers());
+  const wrapped = new AssistantError('internal', 'The assistant could not respond. Please retry.', 'dependency_failure', apiError);
+  const calls = [];
+  logAssistantFailure(wrapped, false, (...args) => calls.push(args));
+  logAssistantFailure(new AssistantError('internal', 'Failed', 'dependency_failure', new Error('private profile')), true,
+    (...args) => calls.push(args));
+  logAssistantFailure(new AssistantError('not-found', 'Message unavailable.'), true, (...args) => calls.push(args));
+  assert.deepEqual(calls, [
+    ['askHandsAssistant failed: dependency_failure'],
+    ['askHandsAssistant failed: dependency_failure'],
+  ]);
+  assert.equal(openAIDiagnostic(new Error('private profile')), undefined);
+});
+
+test('OpenAI diagnostics omit unsafe identifiers and raw messages', () => {
+  const apiError = new APIError(400, {
+    code: 'bad code containing private data', type: 'invalid_request_error', message: 'Prompt text was echoed',
+  }, undefined, new Headers({ 'x-request-id': 'request id with private data' }));
+  assert.deepEqual(openAIDiagnostic(apiError), {
+    message: 'OpenAI rejected the request.', status: 400, type: 'invalid_request_error',
+  });
+  assert.deepEqual(openAIDiagnostic(new APIConnectionTimeoutError()), { message: 'OpenAI request timed out.' });
+});
+
+test('basic per-user limiter blocks bursts independently', () => {
+  const limiter = new WindowRateLimiter(2, 1000);
+  limiter.consume('first', 1000);
+  limiter.consume('first', 1001);
+  limiter.consume('second', 1002);
+  assert.throws(() => limiter.consume('first', 1003), { code: 'resource-exhausted' });
+  limiter.consume('first', 2002);
+});
+
+test('Luna is the safe default and receives low reasoning effort', async () => {
+  assert.deepEqual(readAIConfig({}), { mode: 'live', model: 'gpt-6-luna' });
+  let request;
+  const result = await generateAssistantResponse('Fictional prompt', {
+    environment: {},
+    apiKey: () => 'test-only-key',
+    createClient: () => ({ responses: { create: async value => {
+      request = value;
+      return { status: 'completed', output_text: 'Response' };
+    } } }),
+  });
+  assert.deepEqual(result, { status: 'completed', outputText: 'Response' });
+  assert.equal(request.model, 'gpt-6-luna');
+  assert.deepEqual(request.reasoning, { effort: 'low' });
+  assert.equal(Object.hasOwn(request, 'temperature'), false);
+  assert.equal(request.store, false);
+  assert.equal(request.max_output_tokens, 1200);
+});
+
+test('legacy GPT-4o receives temperature and no Luna reasoning option', async () => {
+  let request;
+  await generateAssistantResponse('Fictional prompt', {
+    environment: { AI_MODE: 'live', OPENAI_MODEL: 'gpt-4o' },
+    apiKey: () => 'test-only-key',
+    createClient: () => ({ responses: { create: async value => {
+      request = value;
+      return { status: 'completed', output_text: 'Response' };
+    } } }),
+  });
+  assert.equal(request.model, 'gpt-4o');
+  assert.equal(request.temperature, 0.7);
+  assert.equal(Object.hasOwn(request, 'reasoning'), false);
+  assert.deepEqual(buildResponseRequest('gpt-4o', 'Fictional prompt'), request);
+});
+
+test('live mode uses the configured model even when emulator indicators are present', async () => {
+  let request;
+  await generateAssistantResponse('Fictional prompt', {
+    environment: { AI_MODE: 'live', OPENAI_MODEL: 'gpt-4o', FIREBASE_EMULATOR_HUB: '127.0.0.1:4400' },
+    apiKey: () => 'test-only-key',
+    createClient: () => ({ responses: { create: async value => {
+      request = value;
+      return { status: 'completed', output_text: 'Response' };
+    } } }),
+  });
+  assert.equal(request.model, 'gpt-4o');
+  assert.equal(request.temperature, 0.7);
+});
+
+test('unsupported modes and models fail with safe configuration errors', async () => {
+  for (const [environment, diagnostic] of [
+    [{ AI_MODE: 'preview' }, 'invalid_ai_mode'],
+    [{ AI_MODE: '' }, 'invalid_ai_mode'],
+    [{ OPENAI_MODEL: 'gpt-4o-mini' }, 'invalid_openai_model'],
+    [{ OPENAI_MODEL: '' }, 'invalid_openai_model'],
+  ]) {
+    assert.throws(() => readAIConfig(environment), error =>
+      error instanceof AssistantError && error.code === 'internal' && error.diagnostic === diagnostic &&
+      error.message === 'The assistant could not respond. Please retry.');
+    await assert.rejects(generateAssistantResponse('Private prompt', {
+      environment,
+      apiKey: () => assert.fail('Invalid configuration must not read a key'),
+      createClient: () => assert.fail('Invalid configuration must not create a client'),
+    }), { code: 'internal', diagnostic });
+  }
+});
+
+test('emulator mock skips the key and OpenAI client while using normal reply flow', async () => {
+  const calls = [];
+  const reply = await createAssistantReply('user-1', { messageId: 'saved-id' }, dependencies({
+    rateLimit: uid => calls.push(['rateLimit', uid]),
+    load: async (uid, id) => {
+      calls.push(['load', uid, id]);
+      return { question, questionnaire: { sensoryDetails: 'Private profile' }, history: [] };
+    },
+    generate: async prompt => {
+      calls.push(['generate', prompt.includes('Private profile')]);
+      return generateAssistantResponse(prompt, {
+        environment: { AI_MODE: 'mock', FUNCTIONS_EMULATOR: 'true' },
+        apiKey: () => assert.fail('Mock must not read a key'),
+        createClient: () => assert.fail('Mock must not instantiate OpenAI'),
+      });
+    },
+  }));
+  assert.equal(reply, DEVELOPMENT_MOCK_REPLY);
+  assert.deepEqual(calls, [
+    ['rateLimit', 'user-1'], ['load', 'user-1', 'saved-id'], ['generate', true],
+  ]);
+  assert.doesNotMatch(reply, /Private profile|What might help at school\?/);
+  const anotherReply = await generateAssistantResponse('Different private question', {
+    environment: { AI_MODE: 'mock', FUNCTIONS_EMULATOR: 'true' },
+    apiKey: () => assert.fail('Mock must not read a key'),
+    createClient: () => assert.fail('Mock must not instantiate OpenAI'),
+  });
+  assert.equal(anotherReply.outputText, reply);
+  assert.doesNotMatch(reply, /diagnos|treatment|Different private question/i);
+});
+
+test('mock accepts either Firebase emulator indicator, including with K_SERVICE set', async () => {
+  for (const environment of [
+    { AI_MODE: 'mock', FUNCTIONS_EMULATOR: 'true' },
+    { AI_MODE: 'mock', FIREBASE_EMULATOR_HUB: '127.0.0.1:4400' },
+    { AI_MODE: 'mock', FUNCTIONS_EMULATOR: 'true', K_SERVICE: 'askHandsAssistant', K_REVISION: '1' },
+    { AI_MODE: 'mock', FIREBASE_EMULATOR_HUB: '127.0.0.1:4400', K_SERVICE: 'askHandsAssistant', K_REVISION: '1' },
+  ]) {
+    assert.equal(isFunctionsEmulator(environment), true);
+    const response = await generateAssistantResponse('Private prompt', {
+      environment,
+      apiKey: () => assert.fail('Mock must not read a key'),
+      createClient: () => assert.fail('Mock must not create a client'),
+    });
+    assert.equal(response.outputText, DEVELOPMENT_MOCK_REPLY);
+  }
+});
+
+test('mock is blocked without emulator indicators and in deployed Cloud Run', async () => {
+  for (const environment of [
+    { AI_MODE: 'mock' },
+    { AI_MODE: 'mock', FUNCTIONS_EMULATOR: 'false' },
+    { AI_MODE: 'mock', K_SERVICE: 'askHandsAssistant' },
+    { AI_MODE: 'mock', K_CONFIGURATION: 'askHandsAssistant', K_REVISION: 'askHandsAssistant-00001' },
+    { AI_MODE: 'mock', FUNCTIONS_EMULATOR: 'true', K_CONFIGURATION: 'askHandsAssistant', K_REVISION: 'askHandsAssistant-00001' },
+    { AI_MODE: 'mock', FIREBASE_EMULATOR_HUB: '127.0.0.1:4400', K_CONFIGURATION: 'askHandsAssistant', K_REVISION: 'askHandsAssistant-00001' },
+  ]) {
+    assert.equal(isFunctionsEmulator(environment), false);
+    await assert.rejects(generateAssistantResponse('Private prompt', {
+      environment,
+      apiKey: () => assert.fail('Blocked mock must not read a key'),
+      createClient: () => assert.fail('Blocked mock must not create a client'),
+    }), error => error instanceof AssistantError && error.code === 'internal' &&
+      error.diagnostic === 'mock_outside_emulator' && error.message === 'The assistant could not respond. Please retry.');
+  }
+});

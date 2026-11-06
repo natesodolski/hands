@@ -1,8 +1,8 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "module": "CommonJS",
-    "moduleResolution": "node",
+    "module": "Node16",
+    "moduleResolution": "Node16",
     "lib": ["ES2022", "DOM"],
     "strict": true,
     "skipLibCheck": true,
@@ -10,5 +10,5 @@
     "rootDir": "../utils",
     "outDir": "../.test-build"
   },
-  "include": ["../utils/chatContext.ts", "../utils/queryGPT.ts", "../utils/chatTurn.ts", "../utils/onboarding.ts", "../utils/questionnaireDraft.ts", "../utils/profileDisplay.ts"]
+  "include": ["../utils/chatContext.ts", "../utils/chatTurn.ts", "../utils/onboarding.ts", "../utils/questionnaireDraft.ts", "../utils/profileDisplay.ts"]
 }

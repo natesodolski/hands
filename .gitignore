@@ -37,7 +37,13 @@ firebase-export-*/
 
 # local env files
 .env
+.env.*
+!.env.example
 .env*.local
+functions/.env.local
+functions/.secret.local
+!functions/.env.local.example
+functions/lib/
 
 # typescript
 *.tsbuildinfo
