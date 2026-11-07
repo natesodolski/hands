@@ -2,40 +2,28 @@ import type { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { getAuth, signOut } from 'firebase/auth';
-import { doc, onSnapshot } from 'firebase/firestore';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import AppButton from '../components/AppButton';
 import SectionCard from '../components/SectionCard';
-import { db, firebaseApp } from '../firebase/firebaseConfig';
+import { useActiveChild } from '../firebase/ActiveChildContext';
+import { firebaseApp } from '../firebase/firebaseConfig';
 import type { MainTabParamList } from '../navigation/BottomTabs';
 import type { RootStackParamList } from '../navigation/RootNavigator';
 import { colors, spacing, type } from '../theme';
 import { getAuthErrorMessage } from '../utils/onboarding';
 
-type ProfileStatus = 'loading' | 'saved' | 'empty' | 'error';
-
 export default function HomeScreen() {
   const navigation = useNavigation<BottomTabNavigationProp<MainTabParamList>>();
   const { width } = useWindowDimensions();
   const user = getAuth(firebaseApp).currentUser;
-  const uid = user?.uid;
-  const [profileStatus, setProfileStatus] = useState<ProfileStatus>('loading');
-  const [reload, setReload] = useState(0);
+  const { state: childState, refresh } = useActiveChild();
+  const profileStatus = childState.status === 'ready' ? 'saved' : childState.status === 'missing' ? 'empty' : childState.status;
   const [isSigningOut, setIsSigningOut] = useState(false);
   const [logoutError, setLogoutError] = useState('');
   const signingOut = useRef(false);
-
-  useEffect(() => {
-    if (!uid) { setProfileStatus('error'); return; }
-    setProfileStatus('loading');
-    return onSnapshot(doc(db, 'users', uid), snapshot => {
-      const questionnaire = snapshot.data()?.questionnaire;
-      setProfileStatus(questionnaire && typeof questionnaire === 'object' && !Array.isArray(questionnaire) ? 'saved' : 'empty');
-    }, () => setProfileStatus('error'));
-  }, [uid, reload]);
 
   const openChildProfile = () => navigation.getParent<NativeStackNavigationProp<RootStackParamList>>()?.navigate('ChildProfile');
 
@@ -64,20 +52,21 @@ export default function HomeScreen() {
             <SectionCard title="Child profile" style={styles.featureCard}>
               {profileStatus === 'loading' && <View style={styles.statusRow}><ActivityIndicator color={colors.primary} /><Text style={styles.statusText}>Checking your saved profile…</Text></View>}
               {profileStatus === 'saved' && <View style={styles.statusBadge}><Text style={styles.statusBadgeText}>Saved to your account</Text></View>}
-              {profileStatus === 'empty' && <Text style={styles.cardText}>You have not added a child profile yet. You can use the Assistant now and add details whenever you are ready.</Text>}
+              {profileStatus === 'empty' && <Text style={styles.cardText}>You have not added a child profile yet. Complete it to use the Assistant with your child's context.</Text>}
+              {profileStatus === 'legacy' && <View style={styles.errorBox}><Text style={styles.cardText}>Your saved answers are available to review. We could not prepare them for the Assistant yet.</Text><AppButton label="Retry status" variant="text" onPress={() => void refresh()} /></View>}
               {profileStatus === 'saved' && <Text style={styles.cardText}>Review or update the information you have shared. You can change it at any time.</Text>}
               {profileStatus === 'error' && (
                 <View style={styles.errorBox}>
                   <Text accessibilityRole="alert" style={styles.error}>We could not check your profile. Check your connection and try again.</Text>
-                  <AppButton label="Retry status" variant="text" onPress={() => setReload(value => value + 1)} />
+                  <AppButton label="Retry status" variant="text" onPress={() => void refresh()} />
                 </View>
               )}
               <AppButton label="Review Child Profile" onPress={openChildProfile} style={styles.cardAction} />
             </SectionCard>
 
             <SectionCard title="Hands Assistant" style={styles.featureCard}>
-              <Text style={styles.cardText}>Ask a question, explore a practical idea, or pick up an earlier conversation.</Text>
-              <AppButton label="Open Assistant" variant="secondary" onPress={() => navigation.navigate('Assistant')} style={styles.cardAction} />
+              <Text style={styles.cardText}>{profileStatus === 'saved' ? 'Ask a question or explore a practical idea about your child.' : 'Complete your child profile before asking the Assistant.'}</Text>
+              <AppButton label={profileStatus === 'saved' ? 'Open Assistant' : 'Review Child Profile'} variant="secondary" onPress={profileStatus === 'saved' ? () => navigation.navigate('Assistant') : openChildProfile} style={styles.cardAction} />
             </SectionCard>
           </View>
 

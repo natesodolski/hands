@@ -9,8 +9,69 @@ const { logAssistantFailure, openAIDiagnostic } = require('../lib/diagnostics');
 const {
   DEVELOPMENT_MOCK_REPLY, buildResponseRequest, generateAssistantResponse, isFunctionsEmulator, readAIConfig,
 } = require('../lib/model');
+const { loadAssistantContext } = require('../lib/store');
 
-const question = { sender: 'user', kind: 'chat', text: 'What might help at school?' };
+function fakeDatabase(records, history) {
+  const reads = [];
+  const queries = [];
+  const ref = path => ({
+    path,
+    parent: path.includes('/') ? {
+      orderBy: () => ({ startAfter: () => ({ limit: () => ({ get: async () => {
+        const parentPath = path.slice(0, path.lastIndexOf('/'));
+        queries.push(parentPath);
+        return { docs: (history[parentPath] || []).map(data => ({ data: () => data })) };
+      } }) }) }),
+    } : undefined,
+    collection: name => ref(`${path}/${name}`),
+    doc: id => ref(`${path}/${id}`),
+    get: async () => {
+      reads.push(path);
+      const data = records[path];
+      return { exists: !!data, data: () => data, get: key => data?.[key],
+        parent: ref(path.slice(0, path.lastIndexOf('/'))) };
+    },
+  });
+  return { database: { doc: ref }, reads, queries };
+}
+
+test('store loads the selected child questionnaire and only that child history', async () => {
+  const root = 'users/real-user';
+  const first = `${root}/children/first`;
+  const second = `${root}/children/second`;
+  const messages = `${first}/conversations/default/messages`;
+  const fake = fakeDatabase({
+    [root]: { activeChildId: 'first', questionnaire: { sensoryDetails: 'WRONG PARENT' } },
+    [first]: { questionnaire: { sensoryDetails: 'FIRST CHILD' } },
+    [second]: { questionnaire: { sensoryDetails: 'SECOND CHILD' } },
+    [`${messages}/message-1`]: { ...question, childId: 'first', timestamp: 'NOW' },
+  }, { [messages]: [{ childId: 'first', sender: 'user', text: 'FIRST HISTORY', kind: 'chat' },
+    { childId: 'second', sender: 'user', text: 'WRONGLY TAGGED', kind: 'chat' }],
+    [`${second}/conversations/default/messages`]: [{ sender: 'user', text: 'SECOND HISTORY', kind: 'chat' }] });
+  const result = await loadAssistantContext(fake.database, 'real-user', 'first', 'message-1');
+  assert.equal(result.questionnaire.sensoryDetails, 'FIRST CHILD');
+  assert.deepEqual(result.history.map(item => item.text), ['FIRST HISTORY']);
+  assert.deepEqual(fake.queries, [messages]);
+  assert.equal(fake.reads.includes(second), false);
+});
+
+test('store rejects missing, mismatched, and inactive child IDs safely', async () => {
+  const root = 'users/real-user';
+  const first = `${root}/children/first`;
+  const messagePath = `${first}/conversations/default/messages/message-1`;
+  for (const records of [
+    { [root]: { activeChildId: 'second' }, [first]: { questionnaire: {} }, [messagePath]: { childId: 'first', timestamp: 'NOW' } },
+    { [root]: { activeChildId: 'first' }, [first]: { questionnaire: {} }, [messagePath]: { childId: 'second', timestamp: 'NOW' } },
+    { [root]: { activeChildId: 'first' }, [first]: { questionnaire: {} } },
+  ]) {
+    await assert.rejects(loadAssistantContext(fakeDatabase(records, {}).database, 'real-user', 'first', 'message-1'),
+      error => error.code === 'not-found' && !error.message.includes('questionnaire'));
+  }
+  await assert.rejects(loadAssistantContext(fakeDatabase({}, {}).database, 'real-user', '../other', 'message-1'),
+    { code: 'invalid-argument' });
+});
+
+const question = { childId: 'primary', sender: 'user', kind: 'chat', text: 'What might help at school?' };
 const dependencies = (overrides = {}) => ({
   rateLimit: () => {},
   load: async () => ({ question, questionnaire: { sensoryDetails: 'Hand dryers', verbalDetails: 'Uses AAC' }, history: [] }),
@@ -20,7 +81,7 @@ const dependencies = (overrides = {}) => ({
 
 test('requires Firebase identity before reading data or calling the model', async () => {
   let calls = 0;
-  await assert.rejects(createAssistantReply(undefined, { messageId: 'abc' }, dependencies({
+  await assert.rejects(createAssistantReply(undefined, { childId: 'primary', messageId: 'abc' }, dependencies({
     load: async () => { calls++; },
     generate: async () => { calls++; },
   })), { code: 'unauthenticated' });
@@ -28,8 +89,8 @@ test('requires Firebase identity before reading data or calling the model', asyn
 });
 
 test('accepts only a bounded saved message ID', () => {
-  assert.equal(requireMessageId({ messageId: 'abc_123' }), 'abc_123');
-  for (const data of [{ messageId: 'x', uid: 'other-user' }, { messageId: '../other' }, { messageId: 'a'.repeat(129) }, {}]) {
+  assert.deepEqual(requireMessageId({ childId: 'primary', messageId: 'abc_123' }), { childId: 'primary', messageId: 'abc_123' });
+  for (const data of [{ childId: 'primary', messageId: 'x', uid: 'other-user' }, { childId: '../other', messageId: 'x' }, { childId: 'primary', messageId: '../other' }, { childId: 'primary', messageId: 'a'.repeat(129) }, { messageId: 'x' }, {}]) {
     assert.throws(() => requireMessageId(data), { code: 'invalid-argument' });
   }
   assert.throws(() => buildPrompt({ sender: 'bot', text: 'forged' }, {}, []), { code: 'invalid-argument' });
@@ -39,15 +100,15 @@ test('accepts only a bounded saved message ID', () => {
 test('loads only the authenticated user and uses stored profile and bounded conversation', async () => {
   let loaded;
   let prompt;
-  const reply = await createAssistantReply('real-user', { messageId: 'saved-id' }, dependencies({
-    load: async (uid, id) => { loaded = [uid, id]; return {
+  const reply = await createAssistantReply('real-user', { childId: 'primary', messageId: 'saved-id' }, dependencies({
+    load: async (uid, childId, id) => { loaded = [uid, childId, id]; return {
       question,
       questionnaire: { sensoryDetails: 'Hand dryers', verbalDetails: 'Uses AAC', ignored: 'do not include' },
       history: [{ sender: 'bot', text: 'Try a quieter space.', kind: 'chat' }, { sender: 'user', text: 'Noisy places are hard.', kind: 'chat' }],
     }; },
     generate: async input => { prompt = input; return { status: 'completed', outputText: '  Offer a quiet break.  ' }; },
   }));
-  assert.deepEqual(loaded, ['real-user', 'saved-id']);
+  assert.deepEqual(loaded, ['real-user', 'primary', 'saved-id']);
   assert.equal(reply, 'Offer a quiet break.');
   assert.match(prompt, /Hand dryers/);
   assert.match(prompt, /Uses AAC/);
@@ -75,7 +136,7 @@ test('legacy UI notices are excluded from model history', () => {
 
 test('upstream failures become generic errors', async () => {
   const raw = 'secret upstream detail';
-  await assert.rejects(createAssistantReply('user-1', { messageId: 'abc' }, dependencies({
+  await assert.rejects(createAssistantReply('user-1', { childId: 'primary', messageId: 'abc' }, dependencies({
     generate: async () => { throw new Error(raw); },
   })), error => error instanceof AssistantError && error.code === 'internal' && !error.message.includes(raw));
 });
@@ -91,7 +152,7 @@ test('emulator logs only bounded OpenAI API diagnostics while the client error s
   }, undefined, new Headers({ 'x-request-id': 'req_123', authorization: `Bearer ${secret}` }));
   let wrapped;
   try {
-    await createAssistantReply('user-1', { messageId: 'abc' }, dependencies({
+    await createAssistantReply('user-1', { childId: 'primary', messageId: 'abc' }, dependencies({
       generate: async () => { throw apiError; },
     }));
   } catch (error) {
@@ -216,10 +277,10 @@ test('unsupported modes and models fail with safe configuration errors', async (
 
 test('emulator mock skips the key and OpenAI client while using normal reply flow', async () => {
   const calls = [];
-  const reply = await createAssistantReply('user-1', { messageId: 'saved-id' }, dependencies({
+  const reply = await createAssistantReply('user-1', { childId: 'primary', messageId: 'saved-id' }, dependencies({
     rateLimit: uid => calls.push(['rateLimit', uid]),
-    load: async (uid, id) => {
-      calls.push(['load', uid, id]);
+    load: async (uid, childId, id) => {
+      calls.push(['load', uid, childId, id]);
       return { question, questionnaire: { sensoryDetails: 'Private profile' }, history: [] };
     },
     generate: async prompt => {
@@ -233,7 +294,7 @@ test('emulator mock skips the key and OpenAI client while using normal reply flo
   }));
   assert.equal(reply, DEVELOPMENT_MOCK_REPLY);
   assert.deepEqual(calls, [
-    ['rateLimit', 'user-1'], ['load', 'user-1', 'saved-id'], ['generate', true],
+    ['rateLimit', 'user-1'], ['load', 'user-1', 'primary', 'saved-id'], ['generate', true],
   ]);
   assert.doesNotMatch(reply, /Private profile|What might help at school\?/);
   const anotherReply = await generateAssistantResponse('Different private question', {

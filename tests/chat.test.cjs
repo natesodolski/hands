@@ -72,7 +72,7 @@ test('saved snapshots reconcile optimistic messages by document ID', () => {
 test('signed-out requests are rejected before callable invocation', async () => {
   let calls = 0;
   const { queryGPT } = loadQueryGPT({ user: null, call: async () => { calls++; } });
-  await assert.rejects(queryGPT('message-id'), { code: 'authentication' });
+  await assert.rejects(queryGPT('primary', 'message-id'), { code: 'authentication' });
   assert.equal(calls, 0);
 });
 
@@ -84,9 +84,9 @@ test('client sends only a saved message ID and reads a successful reply', async 
     onCallable: name => { callable = name; },
     call: async data => { payload = data; return { data: { reply: '  A quieter space may help.  ' } }; },
   });
-  assert.equal(await queryGPT('message-id'), 'A quieter space may help.');
+  assert.equal(await queryGPT('primary', 'message-id'), 'A quieter space may help.');
   assert.equal(callable, 'askHandsAssistant');
-  assert.deepEqual(payload, { messageId: 'message-id' });
+  assert.deepEqual(payload, { childId: 'primary', messageId: 'message-id' });
 });
 
 test('Expo client source has no OpenAI key, model switch, client SDK, or OpenAI request', () => {
@@ -115,9 +115,10 @@ test('invalid IDs and empty replies are safely rejected', async () => {
     user: { uid: 'user-1' },
     call: async () => { calls++; return { data: { reply: '' } }; },
   });
-  await assert.rejects(queryGPT('bad/id'), { code: 'validation' });
+  await assert.rejects(queryGPT('bad/id', 'valid-id'), { code: 'validation' });
+  await assert.rejects(queryGPT('primary', 'bad/id'), { code: 'validation' });
   assert.equal(calls, 0);
-  await assert.rejects(queryGPT('valid-id'), { code: 'invalid_response' });
+  await assert.rejects(queryGPT('primary', 'valid-id'), { code: 'invalid_response' });
   assert.equal(calls, 1);
 });
 
@@ -134,7 +135,7 @@ test('callable errors expose only safe messages', async () => {
       user: { uid: 'user-1' },
       call: async () => { throw Object.assign(new Error(rawSecret), { code: remote }); },
     });
-    await assert.rejects(queryGPT('valid-id'), error => error.code === local && !error.message.includes(rawSecret));
+    await assert.rejects(queryGPT('primary', 'valid-id'), error => error.code === local && !error.message.includes(rawSecret));
   }
 });
 
@@ -143,7 +144,7 @@ test('pre-cancelled requests do not invoke the callable', async () => {
   const controller = new AbortController();
   controller.abort();
   const { queryGPT } = loadQueryGPT({ user: { uid: 'user-1' }, call: async () => { calls++; } });
-  await assert.rejects(queryGPT('message-id', { signal: controller.signal }), { code: 'cancelled' });
+  await assert.rejects(queryGPT('primary', 'message-id', { signal: controller.signal }), { code: 'cancelled' });
   assert.equal(calls, 0);
 });
 

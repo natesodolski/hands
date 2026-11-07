@@ -5,6 +5,7 @@ import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { AssistantError, createAssistantReply, WindowRateLimiter } from './chat';
 import { logAssistantFailure } from './diagnostics';
 import { generateAssistantResponse, isFunctionsEmulator } from './model';
+import { loadAssistantContext } from './store';
 
 initializeApp();
 
@@ -17,22 +18,7 @@ export const askHandsAssistant = onCall(
     try {
       const reply = await createAssistantReply(request.auth?.uid, request.data, {
         rateLimit: uid => limiter.consume(uid),
-        load: async (uid, messageId) => {
-          const database = getFirestore();
-          const userRef = database.doc(`users/${uid}`);
-          const messageRef = userRef.collection('conversations').doc('default').collection('messages').doc(messageId);
-          const message = await messageRef.get();
-          if (!message.exists || !message.get('timestamp')) throw new AssistantError('not-found', 'Message unavailable.');
-          const [user, history] = await Promise.all([
-            userRef.get(),
-            messageRef.parent.orderBy('timestamp', 'desc').startAfter(message).limit(40).get(),
-          ]);
-          return {
-            question: message.data(),
-            questionnaire: user.get('questionnaire'),
-            history: history.docs.map(doc => doc.data()),
-          };
-        },
+        load: (uid, childId, messageId) => loadAssistantContext(getFirestore(), uid, childId, messageId),
         generate: prompt => generateAssistantResponse(prompt, {
           environment: process.env,
           apiKey: () => openaiKey.value(),

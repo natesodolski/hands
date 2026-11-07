@@ -25,6 +25,11 @@ function loadChatScreen(services) {
     'react-native': fakeNative,
     'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
     '../firebase/firebaseConfig': { db: {} },
+    '../firebase/ActiveChildContext': { useActiveChild: () => ({ state: services.childState, refresh: async () => {} }) },
+    '../firebase/childProfiles': {
+      messagesRef: childId => ({ path: `users/user-1/children/${childId}/conversations/default/messages` }),
+      messageRef: (childId, messageId) => ({ path: `users/user-1/children/${childId}/conversations/default/messages/${messageId}` }),
+    },
     '../utils/chatContext': chatContext,
     '../utils/chatTurn': chatTurn,
     '../utils/queryGPT': services.queryGPT,
@@ -52,7 +57,7 @@ function loadChatScreen(services) {
 }
 
 function harness(save) {
-  const listeners = { profile: null, messages: null };
+  const listeners = { messages: null };
   const auth = { currentUser: { uid: 'user-1' } };
   let id = 0;
   const saved = [];
@@ -67,17 +72,16 @@ function harness(save) {
     limitToLast: count => ({ count }), orderBy: () => ({}), serverTimestamp: () => 'server-timestamp',
     query: reference => ({ ...reference, query: true }),
     onSnapshot: (reference, optionsOrNext, maybeNext, maybeError) => {
-      const type = reference.query ? 'messages' : 'profile';
       const next = typeof optionsOrNext === 'function' ? optionsOrNext : maybeNext;
       const error = typeof optionsOrNext === 'function' ? maybeNext : maybeError;
-      listeners[type] = { next, error };
-      if (type === 'profile') next({ data: () => ({ questionnaire: { childAge: '8' } }) });
-      else fireMessages();
-      return () => { if (listeners[type]?.next === next) listeners[type] = null; };
+      listeners.messages = { next, error };
+      fireMessages();
+      return () => { if (listeners.messages?.next === next) listeners.messages = null; };
     },
     setDoc: async (_ref, message) => { saved.push(message); await save(message); },
   };
-  return { auth, firestore, listeners, saved, fireMessages };
+  return { auth, firestore, listeners, saved, fireMessages,
+    childState: { status: 'ready', child: { id: 'primary', questionnaire: { childAge: '8' } } } };
 }
 
 function sendButton(root) {
@@ -128,7 +132,7 @@ test('reloading listeners preserves a generated answer and its save retry', asyn
   await renderer.act(async () => { sendButton(root).props.onPress(); });
   assert.equal(aiCalls, 1);
   assert.match(text(root), /Retry saving answer/);
-  await renderer.act(async () => { services.listeners.profile.error(new Error('Offline')); });
+  await renderer.act(async () => { services.listeners.messages.error(new Error('Offline')); });
   await renderer.act(async () => {
     const reload = root.root.findAllByType('TouchableOpacity').find(node => node.findAllByType('Text').some(label => label.children.includes('Retry loading')));
     reload.props.onPress();
@@ -160,5 +164,25 @@ test('a late confirmed answer clears the retry state without another AI call', a
   await renderer.act(async () => { input(root).props.onChangeText('Another question'); });
   assert.equal(sendButton(root).props.disabled, false);
   assert.equal(aiCalls, 1);
+  await renderer.act(async () => { root.unmount(); });
+});
+
+test('switching active children clears the previous child conversation and scopes new writes', async () => {
+  const services = harness(async () => {});
+  services.queryGPT = { queryGPT: async () => 'A helpful answer', ChatRequestError: class extends Error {} };
+  const ChatScreen = loadChatScreen(services);
+  let root;
+  await renderer.act(async () => { root = renderer.create(React.createElement(ChatScreen)); });
+  await renderer.act(async () => {
+    services.fireMessages([{ id: 'old', sender: 'user', childId: 'primary', text: 'FIRST CHILD HISTORY', createdAt: 1, kind: 'chat' }]);
+  });
+  assert.deepEqual(root.root.findByType('FlatList').props.data.map(item => item.text), ['FIRST CHILD HISTORY']);
+  services.childState = { status: 'ready', child: { id: 'second', questionnaire: { childAge: '9' } } };
+  await renderer.act(async () => { root.update(React.createElement(ChatScreen)); });
+  assert.deepEqual(root.root.findByType('FlatList').props.data, []);
+  await renderer.act(async () => { input(root).props.onChangeText('Question for second child'); });
+  await renderer.act(async () => { sendButton(root).props.onPress(); });
+  assert.ok(services.saved.length >= 1);
+  assert.ok(services.saved.every(item => item.childId === 'second'));
   await renderer.act(async () => { root.unmount(); });
 });

@@ -1,9 +1,10 @@
 import { getAuth } from 'firebase/auth';
-import { collection, doc, limitToLast, onSnapshot, orderBy, query, serverTimestamp, setDoc } from 'firebase/firestore';
+import { doc, limitToLast, onSnapshot, orderBy, query, serverTimestamp, setDoc } from 'firebase/firestore';
 import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, KeyboardAvoidingView, Platform, StyleSheet, Text, TextInput, TouchableOpacity, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { db } from '../firebase/firebaseConfig';
+import { useActiveChild } from '../firebase/ActiveChildContext';
+import { messageRef, messagesRef } from '../firebase/childProfiles';
 import { colors, radius, spacing, type } from '../theme';
 import { isConversationMessage, MAX_MESSAGE_CHARACTERS, mergeMessages, type ChatMessage } from '../utils/chatContext';
 import { runChatTurn, type ChatTurn } from '../utils/chatTurn';
@@ -13,7 +14,6 @@ export default function ChatbotScreen() {
   const [savedMessages, setSavedMessages] = useState<ChatMessage[]>([]);
   const [pendingMessages, setPendingMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
-  const [profileReady, setProfileReady] = useState(false);
   const [historyReady, setHistoryReady] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -21,9 +21,13 @@ export default function ChatbotScreen() {
   const [reload, setReload] = useState(0);
   const [failedTurn, setFailedTurn] = useState<ChatTurn | null>(null);
   const uid = getAuth().currentUser?.uid;
+  const { state: childState, refresh } = useActiveChild();
+  const childId = childState.status === 'ready' ? childState.child.id : null;
+  const activeChildIdRef = useRef(childId);
+  activeChildIdRef.current = childId;
   const activeRequest = useRef<AbortController | null>(null);
   const mounted = useRef(false);
-  const sessionUid = useRef(uid);
+  const sessionKey = useRef(`${uid}:${childId}`);
   const failedTurnRef = useRef<ChatTurn | null>(null);
   const confirmedIdsRef = useRef(new Set<string>());
   const list = useRef<FlatList<ChatMessage>>(null);
@@ -32,12 +36,11 @@ export default function ChatbotScreen() {
 
   useEffect(() => {
     mounted.current = true;
-    setProfileReady(false);
     setHistoryReady(false);
     setLoadError(null);
     setSavedMessages([]);
-    if (sessionUid.current !== uid) {
-      sessionUid.current = uid;
+    if (sessionKey.current !== `${uid}:${childId}`) {
+      sessionKey.current = `${uid}:${childId}`;
       failedTurnRef.current = null;
       confirmedIdsRef.current.clear();
       setSendError(null);
@@ -49,21 +52,19 @@ export default function ChatbotScreen() {
       setLoadError('Please sign in again to use the assistant.');
       return () => { mounted.current = false; };
     }
-
-    const stopProfile = onSnapshot(doc(db, 'users', uid), () => {
-      setProfileReady(true);
-    }, () => {
-      setProfileReady(false);
-      setLoadError('Unable to load the child profile. Check your connection and retry.');
-    });
-    const messagesRef = collection(db, 'users', uid, 'conversations', 'default', 'messages');
-    const stopMessages = onSnapshot(query(messagesRef, orderBy('timestamp', 'asc'), limitToLast(60)), { includeMetadataChanges: true }, snapshot => {
+    if (!childId) {
+      if (childState.status === 'missing') setLoadError('Complete your child profile before using the assistant.');
+      if (childState.status === 'legacy') setLoadError('Unable to prepare the child profile for the assistant. Retry loading.');
+      if (childState.status === 'error') setLoadError('Unable to load the child profile. Check your connection and retry.');
+      return () => { mounted.current = false; };
+    }
+    const stopMessages = onSnapshot(query(messagesRef(childId), orderBy('timestamp', 'asc'), limitToLast(60)), { includeMetadataChanges: true }, snapshot => {
       const messages: ChatMessage[] = [];
       const confirmedIds = new Set<string>();
       for (const record of snapshot.docs) {
         const data = record.data({ serverTimestamps: 'estimate' });
+        if (data.childId !== childId || (data.sender !== 'user' && data.sender !== 'bot') || typeof data.text !== 'string') continue;
         if (!record.metadata.hasPendingWrites) confirmedIds.add(record.id);
-        if ((data.sender !== 'user' && data.sender !== 'bot') || typeof data.text !== 'string') continue;
         messages.push({
           id: record.id,
           sender: data.sender,
@@ -96,17 +97,16 @@ export default function ChatbotScreen() {
       mounted.current = false;
       activeRequest.current?.abort();
       activeRequest.current = null;
-      stopProfile();
       stopMessages();
     };
-  }, [uid, reload]);
+  }, [uid, childId, childState.status, reload]);
 
   const messages = mergeMessages(savedMessages, pendingMessages).filter(isConversationMessage);
-  const ready = profileReady && historyReady && !loadError;
+  const ready = !!childId && historyReady && !loadError;
   const canSend = ready && !isSending && (!failedTurn || (failedTurn.userSaved && !failedTurn.assistant));
 
   const sendTurn = async (turn: ChatTurn) => {
-    if (activeRequest.current || !uid || !ready) return;
+    if (activeRequest.current || !uid || !childId || !ready) return;
     const controller = new AbortController();
     activeRequest.current = controller;
     setIsSending(true);
@@ -118,7 +118,7 @@ export default function ChatbotScreen() {
       timedOut = true;
       controller.abort();
     }, 60000);
-    const stillHere = () => mounted.current && activeRequest.current === controller && getAuth().currentUser?.uid === uid;
+    const stillHere = () => mounted.current && activeRequest.current === controller && getAuth().currentUser?.uid === uid && activeChildIdRef.current === childId;
     const publish = () => {
       if (stillHere()) setPendingMessages(previous => mergeMessages(previous, [turn.user, ...(turn.assistant ? [turn.assistant] : [])]));
     };
@@ -130,8 +130,9 @@ export default function ChatbotScreen() {
         save: async message => {
           if (!stillHere() || controller.signal.aborted) throw new Error('Session ended.');
           try {
-            await setDoc(doc(db, 'users', uid, 'conversations', 'default', 'messages', message.id), {
+            await setDoc(messageRef(childId, message.id), {
               ...message,
+              childId,
               kind: 'chat',
               timestamp: serverTimestamp(),
             });
@@ -144,7 +145,7 @@ export default function ChatbotScreen() {
             );
           }
         },
-        reply: messageId => queryGPT(messageId, { signal: controller.signal }),
+        reply: messageId => queryGPT(childId, messageId, { signal: controller.signal }),
       });
     } catch (error) {
       if (stillHere()) {
@@ -168,11 +169,11 @@ export default function ChatbotScreen() {
 
   const handleSend = () => {
     const text = input.trim();
-    if (!text || !canSend || activeRequest.current || !uid) return;
-    const messagesRef = collection(db, 'users', uid, 'conversations', 'default', 'messages');
+    if (!text || !canSend || activeRequest.current || !uid || !childId) return;
+    const collectionRef = messagesRef(childId);
     const turn: ChatTurn = {
-      user: { id: doc(messagesRef).id, sender: 'user', text, createdAt: Date.now(), kind: 'chat' },
-      assistantId: doc(messagesRef).id,
+      user: { id: doc(collectionRef).id, sender: 'user', text, createdAt: Date.now(), kind: 'chat' },
+      assistantId: doc(collectionRef).id,
     };
     setInput('');
     void sendTurn(turn);
@@ -230,7 +231,7 @@ export default function ChatbotScreen() {
         {loadError && (
           <View style={styles.errorBox}>
             <Text accessibilityRole="alert" style={styles.errorText}>{loadError}</Text>
-            <TouchableOpacity accessibilityRole="button" accessibilityState={{ disabled: isSending }} disabled={isSending} onPress={() => setReload(value => value + 1)} style={styles.retryButton}>
+            <TouchableOpacity accessibilityRole="button" accessibilityState={{ disabled: isSending }} disabled={isSending} onPress={() => { void refresh(); setReload(value => value + 1); }} style={styles.retryButton}>
               <Text style={styles.retryText}>Retry loading</Text>
             </TouchableOpacity>
           </View>

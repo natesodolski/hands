@@ -1,0 +1,32 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function owns(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    match /users/{uid} {
+      allow get, list, create, update, delete: if owns(uid);
+
+      match /children/{childId} {
+        allow get, list, create, update, delete: if owns(uid);
+
+        match /documents/{documentId} {
+          allow get, list, create, update, delete: if owns(uid);
+        }
+
+        match /conversations/{conversationId}/messages/{messageId} {
+          allow get, list, delete: if owns(uid);
+          allow create, update: if owns(uid)
+            && request.resource.data.get('childId', '') == childId
+            && get(/databases/$(database)/documents/users/$(uid)).data.get('activeChildId', '') == childId;
+        }
+      }
+
+      // Retained legacy conversation data is readable by its owner during transition.
+      match /conversations/{conversationId}/messages/{messageId} {
+        allow get, list: if owns(uid);
+      }
+    }
+  }
+}

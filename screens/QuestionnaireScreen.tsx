@@ -1,7 +1,6 @@
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { getAuth } from 'firebase/auth';
-import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -10,12 +9,13 @@ import AppButton from '../components/AppButton';
 import AppInput from '../components/AppInput';
 import SectionCard from '../components/SectionCard';
 import YesNoQuestion from '../components/YesNoQuestion';
-import { db, firebaseApp } from '../firebase/firebaseConfig';
+import { useActiveChild } from '../firebase/ActiveChildContext';
+import { createChildProfile, migrateLegacyQuestionnaire, updateChildQuestionnaire } from '../firebase/childProfiles';
+import { firebaseApp } from '../firebase/firebaseConfig';
 import type { RootStackParamList } from '../navigation/RootNavigator';
 import { colors, spacing, type } from '../theme';
 import { buildQuestionnaireData, type QuestionnaireDraft } from '../utils/onboarding';
 import { draftFromQuestionnaire, emptyQuestionnaireDraft } from '../utils/questionnaireDraft';
-import { isQuestionnaire } from '../utils/profileDisplay';
 
 const steps = ['About your child', 'Communication and senses', 'Daily life', 'Health', 'Review'];
 
@@ -29,34 +29,26 @@ export default function QuestionnaireScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const route = useRoute<RouteProp<RootStackParamList, 'Questionnaire'>>();
   const editing = route.params?.mode === 'edit';
+  const { state: childState, refresh } = useActiveChild();
   const uid = getAuth(firebaseApp).currentUser?.uid;
   const [draft, setDraft] = useState<QuestionnaireDraft>({ ...emptyQuestionnaireDraft });
   const [step, setStep] = useState(0);
-  const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
-  const [reload, setReload] = useState(0);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
   const savingRef = useRef(false);
   const scrollRef = useRef<ScrollView>(null);
 
   useEffect(() => {
-    let active = true;
-    if (!uid) { setLoading(false); setLoadError('Please sign in again before editing the child profile.'); return; }
-    setLoading(true);
+    if (!uid || childState.status === 'signedOut') { setLoadError('Please sign in again before editing the child profile.'); return; }
+    if (childState.status === 'loading') return;
+    if (childState.status === 'error') { setLoadError('We could not load the saved profile. Check your connection and retry before editing.'); return; }
     setLoadError('');
-    getDoc(doc(db, 'users', uid)).then(snapshot => {
-      if (active) {
-        const questionnaire = snapshot.data()?.questionnaire;
-        if (editing && !isQuestionnaire(questionnaire)) setLoadError('There is no saved child profile to update. Return to Child Profile to create one.');
-        else setDraft(draftFromQuestionnaire(questionnaire));
-        setLoading(false);
-      }
-    }).catch(() => {
-      if (active) { setLoadError('We could not load the saved profile. Check your connection and retry before editing.'); setLoading(false); }
-    });
-    return () => { active = false; };
-  }, [uid, reload, editing]);
+    if (editing && childState.status === 'missing') setLoadError('There is no saved child profile to update. Return to Child Profile to create one.');
+    else if (!editing && childState.status !== 'missing') setLoadError('A child profile already exists. Return to Child Profile to update it.');
+    else if (editing && childState.status === 'ready') setDraft(draftFromQuestionnaire(childState.child.questionnaire));
+    else if (editing && childState.status === 'legacy') setDraft(draftFromQuestionnaire(childState.questionnaire));
+  }, [uid, childState, editing]);
 
   useEffect(() => { scrollRef.current?.scrollTo({ y: 0, animated: false }); }, [step]);
 
@@ -67,6 +59,10 @@ export default function QuestionnaireScreen() {
 
   const handleSubmit = async () => {
     if (savingRef.current) return;
+    if (editing ? childState.status !== 'ready' && childState.status !== 'legacy' : childState.status !== 'missing') {
+      setSaveError('Reload the child profile before saving.');
+      return;
+    }
     const user = getAuth(firebaseApp).currentUser;
     if (!user || user.uid !== uid) { setSaveError('Please sign in again before saving the child profile.'); return; }
     savingRef.current = true;
@@ -74,7 +70,17 @@ export default function QuestionnaireScreen() {
     setSaveError('');
     try {
       const data = buildQuestionnaireData(draft);
-      await setDoc(doc(db, 'users', user.uid), { questionnaire: { ...data, timestamp: new Date(), updatedAt: serverTimestamp() } }, { merge: true });
+      if (editing) {
+        const childId = childState.status === 'ready' ? childState.child.id :
+          childState.status === 'legacy' ? await migrateLegacyQuestionnaire() : null;
+        if (!childId) throw new Error('Profile unavailable.');
+        if (getAuth(firebaseApp).currentUser?.uid !== uid) throw new Error('Account changed.');
+        await updateChildQuestionnaire(childId, data);
+      } else {
+        await createChildProfile(data);
+      }
+      if (getAuth(firebaseApp).currentUser?.uid !== uid) throw new Error('Account changed.');
+      await refresh();
       navigation.popTo('ChildProfile', { updated: true });
     } catch {
       setSaveError('Could not save the child profile. Check your connection and try again. Your answers are still here.');
@@ -146,14 +152,14 @@ export default function QuestionnaireScreen() {
     }
   };
 
-  if (loading || loadError) {
+  if (childState.status === 'loading' || loadError) {
     return (
       <SafeAreaView style={styles.safeArea} edges={['bottom']}>
         <View style={styles.center}>
-          {loading ? <><ActivityIndicator size="large" color={colors.primary} /><Text style={styles.subtitle}>Loading your child profile…</Text></> : (
+          {childState.status === 'loading' ? <><ActivityIndicator size="large" color={colors.primary} /><Text style={styles.subtitle}>Loading your child profile…</Text></> : (
             <View style={styles.successCard}>
               <Text accessibilityRole="alert" style={styles.error}>{loadError}</Text>
-              <AppButton label="Retry loading" onPress={() => setReload(value => value + 1)} style={styles.retryAction} />
+              <AppButton label="Retry loading" onPress={() => void refresh()} style={styles.retryAction} />
               <AppButton label="Return home" variant="text" onPress={() => navigation.goBack()} />
             </View>
           )}

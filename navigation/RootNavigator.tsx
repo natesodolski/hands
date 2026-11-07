@@ -5,6 +5,7 @@ import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 
 import AppButton from '../components/AppButton';
+import { ActiveChildProvider } from '../firebase/ActiveChildContext';
 import { firebaseApp } from '../firebase/firebaseConfig';
 import ChildProfileScreen from '../screens/ChildProfileScreen';
 import LoginScreen from '../screens/LoginScreen';
@@ -39,13 +40,15 @@ function AuthNavigator() {
   );
 }
 
-function AppNavigator() {
+function AppNavigator({ uid }: { uid: string }) {
   return (
+    <ActiveChildProvider uid={uid}>
     <AppStack.Navigator initialRouteName="MainTabs" screenOptions={{ headerTintColor: colors.primary, headerStyle: { backgroundColor: colors.background }, headerShadowVisible: false }}>
       <AppStack.Screen name="MainTabs" component={BottomTabs} options={{ headerShown: false }} />
       <AppStack.Screen name="ChildProfile" component={ChildProfileScreen} options={{ title: 'Child Profile' }} />
       <AppStack.Screen name="Questionnaire" component={QuestionnaireScreen} options={{ title: 'Child profile' }} />
     </AppStack.Navigator>
+    </ActiveChildProvider>
   );
 }
 
@@ -87,7 +90,7 @@ export default function RootNavigator() {
 
   return (
     <NavigationContainer>
-      {session.status === 'ready' ? <AppNavigator key={session.user.uid} /> : <AuthNavigator />}
+      {session.status === 'ready' ? <AppNavigator key={session.user.uid} uid={session.user.uid} /> : <AuthNavigator />}
     </NavigationContainer>
   );
 }

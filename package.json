@@ -11,7 +11,8 @@
     "lint": "expo lint",
     "lint:functions": "eslint functions/src functions/test",
     "typecheck": "tsc --noEmit",
-    "test": "tsc -p tests/tsconfig.json && node tests/run.cjs"
+    "test": "tsc -p tests/tsconfig.json && node tests/run.cjs",
+    "test:rules": "npx --yes firebase-tools@latest emulators:exec --project demo-hands-rules --only firestore \"node tests/firestore.rules.test.cjs\""
   },
   "dependencies": {
     "@expo/metro-runtime": "~5.0.5",
@@ -49,6 +50,7 @@
   },
   "devDependencies": {
     "@babel/core": "^7.25.2",
+    "@firebase/rules-unit-testing": "^4.0.1",
     "@types/react": "~19.0.10",
     "eslint": "^9.25.0",
     "eslint-config-expo": "~9.2.0",

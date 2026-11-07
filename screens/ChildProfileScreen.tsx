@@ -1,40 +1,21 @@
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { getAuth } from 'firebase/auth';
-import { doc, onSnapshot } from 'firebase/firestore';
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import AppButton from '../components/AppButton';
 import SectionCard from '../components/SectionCard';
-import { db, firebaseApp } from '../firebase/firebaseConfig';
+import { useActiveChild } from '../firebase/ActiveChildContext';
 import type { RootStackParamList } from '../navigation/RootNavigator';
 import { colors, spacing, type } from '../theme';
-import { isQuestionnaire, profileSections } from '../utils/profileDisplay';
-
-type ProfileState =
-  | { status: 'loading' }
-  | { status: 'missing' }
-  | { status: 'signedOut' }
-  | { status: 'error' }
-  | { status: 'ready'; questionnaire: Record<string, unknown> };
+import { profileSections } from '../utils/profileDisplay';
 
 export default function ChildProfileScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const route = useRoute<RouteProp<RootStackParamList, 'ChildProfile'>>();
-  const uid = getAuth(firebaseApp).currentUser?.uid;
-  const [profile, setProfile] = useState<ProfileState>({ status: 'loading' });
-  const [reload, setReload] = useState(0);
-
-  useEffect(() => {
-    if (!uid) { setProfile({ status: 'signedOut' }); return; }
-    setProfile({ status: 'loading' });
-    return onSnapshot(doc(db, 'users', uid), snapshot => {
-      const questionnaire = snapshot.data()?.questionnaire;
-      setProfile(isQuestionnaire(questionnaire) ? { status: 'ready', questionnaire } : { status: 'missing' });
-    }, () => setProfile({ status: 'error' }));
-  }, [uid, reload]);
+  const { state: profile, refresh } = useActiveChild();
+  const questionnaire = profile.status === 'ready' ? profile.child.questionnaire : profile.status === 'legacy' ? profile.questionnaire : null;
 
   const openQuestionnaire = (mode: 'create' | 'edit') => navigation.navigate('Questionnaire', { mode });
 
@@ -49,11 +30,11 @@ export default function ChildProfileScreen() {
           )}
           {profile.status === 'loading' && <View style={styles.status}><ActivityIndicator color={colors.primary} accessibilityLabel="Loading profile" /><Text style={styles.message}>Loading your child profile…</Text></View>}
           {profile.status === 'signedOut' && <Text accessibilityRole="alert" style={styles.message}>Please sign in to view your child profile.</Text>}
-          {profile.status === 'error' && <SectionCard title="Unable to load profile"><Text accessibilityRole="alert" style={styles.message}>We could not load your child profile. Check your connection and try again.</Text><AppButton label="Retry loading" onPress={() => setReload(value => value + 1)} style={styles.action} /></SectionCard>}
+          {profile.status === 'error' && <SectionCard title="Unable to load profile"><Text accessibilityRole="alert" style={styles.message}>We could not load your child profile. Check your connection and try again.</Text><AppButton label="Retry loading" onPress={() => void refresh()} style={styles.action} /></SectionCard>}
           {profile.status === 'missing' && <SectionCard title="No child profile yet"><Text style={styles.message}>Share what feels helpful about your child whenever you are ready.</Text><AppButton label="Complete Child Profile" onPress={() => openQuestionnaire('create')} style={styles.action} /></SectionCard>}
-          {profile.status === 'ready' && <>
+          {questionnaire && <>
             <Text style={styles.intro}>Review the information saved to your account. You can update it at any time.</Text>
-            {profileSections(profile.questionnaire).map(section => (
+            {profileSections(questionnaire).map(section => (
               <SectionCard key={section.title} title={section.title}>
                 {section.answers.map(answer => <View key={answer.label} style={styles.answerRow}><Text style={styles.answerLabel}>{answer.label}</Text><Text style={styles.answerValue}>{answer.value}</Text></View>)}
               </SectionCard>

@@ -30,16 +30,17 @@ const profileFields: Record<string, string> = {
 
 type StoredMessage = { sender?: unknown; text?: unknown; kind?: unknown };
 
-export function requireMessageId(data: unknown): string {
+export function requireMessageId(data: unknown): { childId: string; messageId: string } {
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
     throw new AssistantError('invalid-argument', 'Invalid message request.');
   }
   const fields = data as Record<string, unknown>;
-  if (Object.keys(fields).length !== 1 || typeof fields.messageId !== 'string' ||
+  if (Object.keys(fields).length !== 2 || typeof fields.childId !== 'string' ||
+    !/^[A-Za-z0-9_-]{1,128}$/.test(fields.childId) || typeof fields.messageId !== 'string' ||
     !/^[A-Za-z0-9_-]{1,128}$/.test(fields.messageId)) {
     throw new AssistantError('invalid-argument', 'Invalid message request.');
   }
-  return fields.messageId;
+  return { childId: fields.childId, messageId: fields.messageId };
 }
 
 function requireSavedQuestion(value: unknown): string {
@@ -135,16 +136,19 @@ export class WindowRateLimiter {
 
 export type AssistantDependencies = {
   rateLimit(uid: string): void;
-  load(uid: string, messageId: string): Promise<{ question: unknown; questionnaire: unknown; history: unknown }>;
+  load(uid: string, childId: string, messageId: string): Promise<{ question: unknown; questionnaire: unknown; history: unknown }>;
   generate(prompt: string): Promise<unknown>;
 };
 
 export async function createAssistantReply(uid: string | undefined, data: unknown, dependencies: AssistantDependencies): Promise<string> {
   if (!uid) throw new AssistantError('unauthenticated', 'Please sign in again to use the assistant.');
-  const messageId = requireMessageId(data);
+  const { childId, messageId } = requireMessageId(data);
   dependencies.rateLimit(uid);
   try {
-    const { question, questionnaire, history } = await dependencies.load(uid, messageId);
+    const { question, questionnaire, history } = await dependencies.load(uid, childId, messageId);
+    if (!question || typeof question !== 'object' || (question as { childId?: unknown }).childId !== childId) {
+      throw new AssistantError('not-found', 'Message unavailable.');
+    }
     const prompt = buildPrompt(question, questionnaire, history);
     return parseResponse(await dependencies.generate(prompt));
   } catch (error) {

@@ -15,11 +15,11 @@ type ChatReply = { reply: string };
 
 let emulatorConnected = false;
 
-export async function queryGPT(messageId: string, options: RequestOptions = {}): Promise<string> {
+export async function queryGPT(childId: string, messageId: string, options: RequestOptions = {}): Promise<string> {
   if (!getAuth().currentUser) {
     throw new ChatRequestError('Please sign in again to use the assistant.', 'authentication');
   }
-  if (!/^[A-Za-z0-9_-]{1,128}$/.test(messageId)) {
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(childId) || !/^[A-Za-z0-9_-]{1,128}$/.test(messageId)) {
     throw new ChatRequestError('The message could not be sent. Please try again.', 'validation');
   }
   if (options.signal?.aborted) throw new ChatRequestError('Request cancelled.', 'cancelled');
@@ -29,7 +29,7 @@ export async function queryGPT(messageId: string, options: RequestOptions = {}):
     connectFunctionsEmulator(functions, firebaseEmulatorHost, 5001);
     emulatorConnected = true;
   }
-  const call = httpsCallable<{ messageId: string }, ChatReply>(functions, 'askHandsAssistant', {
+  const call = httpsCallable<{ childId: string; messageId: string }, ChatReply>(functions, 'askHandsAssistant', {
     timeout: options.timeoutMs ?? 50000,
   });
   let abort: (() => void) | undefined;
@@ -39,7 +39,7 @@ export async function queryGPT(messageId: string, options: RequestOptions = {}):
   });
 
   try {
-    const result = await Promise.race([call({ messageId }), cancelled]);
+    const result = await Promise.race([call({ childId, messageId }), cancelled]);
     const reply = result.data?.reply;
     if (typeof reply !== 'string' || !reply.trim()) {
       throw new ChatRequestError('The assistant could not respond. Please try again.', 'invalid_response');
