@@ -10,14 +10,14 @@ npm --prefix functions ci
 npx expo start
 ```
 
-The chatbot requires the deployed Firebase callable function or all three local Firebase emulators. A client-only Expo start cannot generate replies.
+The chatbot requires the deployed Firebase callable function or local Firebase emulators. A client-only Expo start cannot generate replies.
 Set `EXPO_PUBLIC_FIREBASE_API_KEY` in an ignored local `.env` file or your build environment using the Firebase project's Web API key. This is a public client identifier required by Firebase Auth; keep the OpenAI key on the server only, in Firebase Secret Manager for deployed Functions or the ignored `functions/.secret.local` for the emulator.
 
 ## Navigation and profiles
 
 Signed-out users see Login and Signup. Signed-in users see Home and Hands Assistant. Home opens Child Profile to review saved answers and create or edit a profile through the five-step questionnaire. The questionnaire saves only when the user selects **Save profile** or **Save Profile Changes**; there is no autosave. Web authentication uses browser persistence, and native authentication uses AsyncStorage.
 
-The legacy questionnaire path is the `questionnaire` field on `users/{uid}`. New profiles use `users/{uid}/children/{childId}` with `displayName`, `questionnaire`, `schemaVersion: 1`, and server `createdAt`/`updatedAt` timestamps. `users/{uid}.activeChildId` selects the child shown throughout the app. The questionnaire has no name field, so new profiles use `Child profile` as a neutral display name. Future document metadata belongs at `users/{uid}/children/{childId}/documents/{documentId}`. No document records, files, or RAG data are created yet.
+The legacy questionnaire path is the `questionnaire` field on `users/{uid}`. New profiles use `users/{uid}/children/{childId}` with `displayName`, `questionnaire`, `schemaVersion: 1`, and server `createdAt`/`updatedAt` timestamps. `users/{uid}.activeChildId` selects the child shown throughout the app. The questionnaire has no name field, so new profiles use `Child profile` as a neutral display name. Document metadata belongs at `users/{uid}/children/{childId}/documents/{documentId}`. No RAG data is created.
 
 On first profile load, a legacy account without `activeChildId` is migrated in a Firestore transaction to child ID `primary`. The transaction copies the entire legacy questionnaire object, records `childProfileSchemaVersion: 1` on the parent, and sets `activeChildId`. Repeated loads leave an existing child untouched; a newer `primary` child is never replaced by older legacy data. The original `users/{uid}.questionnaire` remains. If migration fails and `primary` is confirmed absent, the profile screen can still review the legacy answers. Editing retries migration before writing to the child. Remove the legacy field only in a later, separately verified cleanup after all supported clients and accounts have migrated and backups have been checked.
 
@@ -39,6 +39,36 @@ The current question is limited to 4,000 characters. The function clips profile 
 The assistant gives supportive educational information, acknowledges uncertainty, avoids diagnosis and medication changes, and directs urgent concerns to real-world help. Profile and conversation text are treated as untrusted background data. The chat screen shows the latest 60 messages for the active child, blocks duplicate sends, and offers retry for a failed request or save. If saving a generated answer fails, retry saves that answer without another model call. An in-flight callable cannot be cancelled after dispatch; leaving the screen or changing the active child prevents a late answer from being displayed or saved. The old parent-level conversation remains stored and readable by its owner, but it is not included in any child-specific AI context. A future explicit migration may associate those old messages with `primary` after review.
 
 `firestore.rules` is now the source for user, child, document metadata, and child conversation access. It has not been deployed by this change. Before releasing the child-aware app, review any existing live rules for unrelated collections, then deploy these rules and the updated callable together. Until that release, use the local emulators for migration and chat checks.
+
+## Local PDF documents
+
+The Child Profile screen opens **Manage Documents** for the selected child. A versioned notice asks for consent before selecting a fictional test PDF. Only PDFs up to 10 MiB and 10 active document reservations per child are allowed. The app shows upload progress and allows cancellation, renaming, category changes, retries with a reselected file, and confirmed deletion. `uploaded` means bytes were stored and validated; the chatbot does not use them. PDF operations fail closed unless local emulator mode is enabled.
+
+The client stores bytes at `users/{uid}/children/{childId}/documents/{documentId}/original.pdf` in the private `demo-hands.appspot.com` emulator bucket. The backend creates metadata at the matching child path in Firestore. `reserveDocument` atomically increments a private quota counter, so simultaneous requests cannot exceed 10. It issues a new upload attempt ID, and the Storage rule allows only the authenticated owner to create an object for an existing child and that `uploading` attempt. It blocks client overwrite and delete. The backend checks the attempt ID, actual object size, `%PDF-` signature, and PDF structure with `pdf-lib`; corrupted and encrypted files fail with safe messages and their bytes are removed. Client edits to metadata are limited to display name and category. The app never stores a public download URL.
+
+The lifecycle is `uploading → validating → uploaded`, or `failed` after cancellation or validation failure. Retries reserve a released slot. `reconcileDocuments` marks hour-old interrupted uploads failed when the child screen is opened or another reservation begins. A Storage finalize trigger also validates completed uploads when a client disconnects, and removes late objects whose record is failed, deleting, or gone. Deletion marks metadata `deleting`, removes the object, then removes metadata and releases the slot. A missing object counts as removed; other failures leave `deleting` for retry. A concurrent finalizer cannot change a deleting record. Future vector or extracted-text cleanup belongs between object removal and metadata removal in `deleteDocument`; neither exists now.
+
+Use PowerShell in the repository root:
+
+```powershell
+npm --prefix functions run build
+npm run emulators
+```
+
+That starts Auth, Firestore, Functions, and Storage under `demo-hands` on ports 9099, 8080, 5001, and 9199. To retain emulator data, stop with Ctrl+C and use these commands on first and later runs:
+
+```powershell
+npm run emulators -- --export-on-exit=./.firebase-emulator-data
+npm run emulators -- --import=./.firebase-emulator-data --export-on-exit=./.firebase-emulator-data
+```
+
+In a second terminal, set `EXPO_PUBLIC_FIREBASE_EMULATORS=true` in the ignored `.env` and run:
+
+```powershell
+npx expo start
+```
+
+For web and iOS Simulator, `EXPO_PUBLIC_FIREBASE_EMULATOR_HOST=localhost` works. Android Emulator uses `10.0.2.2`. A physical device needs the computer's reachable LAN IP and ports accessible on that network. Functions use the Storage emulator on the computer at `127.0.0.1:9199`, regardless of the client host. Do not put real child documents in the emulator. After starting both terminals, sign in, create a fictional child profile, open **Manage Documents**, acknowledge the notice, and upload a fictional PDF. Confirm the record reaches `uploaded`, rename it, change its category, and delete it.
 
 ## One-time setup — run manually
 
@@ -72,7 +102,7 @@ The server package is in `functions/`; its lockfile is included in this change. 
 
 ## Safe local emulator use — run manually
 
-The app switches **Auth, Firestore, and Functions together** to local emulators when `EXPO_PUBLIC_FIREBASE_EMULATORS=true` in a local ignored `.env` file. In this mode, it uses Firebase project ID `demo-hands`, which has no live Firebase resources. From the repository root, start all three emulators with:
+The app switches **Auth, Firestore, Functions, and Storage together** to local emulators when `EXPO_PUBLIC_FIREBASE_EMULATORS=true` in a local ignored `.env` file. In this mode, it uses Firebase project ID `demo-hands`, which has no live Firebase resources. From the repository root, start all four emulators with:
 
 ```powershell
 npm run emulators
@@ -133,12 +163,14 @@ npm run lint:functions
 npm test
 npm --prefix functions test
 npx expo config --type public
+npx expo export --platform web
 ```
 
 The app and backend unit tests use mocks and do not call OpenAI or Firebase. The Firestore rule tests run against the local emulator:
 
 ```powershell
 npm run test:rules
+npm run test:documents
 ```
 
 The manual checks below require emulators or a deployed function:
@@ -152,4 +184,4 @@ The manual checks below require emulators or a deployed function:
 7. Missing backend secret: in live emulator mode, use a test Firebase project without the secret; see a generic error and a non-sensitive server diagnostic.
 8. Web and mobile: check browser, Android Emulator, iOS Simulator, and any physical device you support. Ensure emulator host settings match the device and that production mode reaches the deployed callable.
 
-PDF upload, vector search, and RAG remain future work.
+Vector search and RAG remain future work.

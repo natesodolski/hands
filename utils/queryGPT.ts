@@ -1,7 +1,8 @@
 import { getApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
-import { connectFunctionsEmulator, getFunctions, httpsCallable } from 'firebase/functions';
-import { firebaseEmulatorHost, useFirebaseEmulators } from '../firebase/emulators';
+import { getFunctions, httpsCallable } from 'firebase/functions';
+import { useFirebaseEmulators } from '../firebase/emulators';
+import { localFunctions } from '../firebase/documentFunctions';
 
 export class ChatRequestError extends Error {
   constructor(message: string, public readonly code: string) {
@@ -13,8 +14,6 @@ export class ChatRequestError extends Error {
 type RequestOptions = { signal?: AbortSignal; timeoutMs?: number };
 type ChatReply = { reply: string };
 
-let emulatorConnected = false;
-
 export async function queryGPT(childId: string, messageId: string, options: RequestOptions = {}): Promise<string> {
   if (!getAuth().currentUser) {
     throw new ChatRequestError('Please sign in again to use the assistant.', 'authentication');
@@ -24,11 +23,7 @@ export async function queryGPT(childId: string, messageId: string, options: Requ
   }
   if (options.signal?.aborted) throw new ChatRequestError('Request cancelled.', 'cancelled');
 
-  const functions = getFunctions(getApp(), 'us-central1');
-  if (useFirebaseEmulators && !emulatorConnected) {
-    connectFunctionsEmulator(functions, firebaseEmulatorHost, 5001);
-    emulatorConnected = true;
-  }
+  const functions = useFirebaseEmulators ? localFunctions() : getFunctions(getApp(), 'us-central1');
   const call = httpsCallable<{ childId: string; messageId: string }, ChatReply>(functions, 'askHandsAssistant', {
     timeout: options.timeoutMs ?? 50000,
   });

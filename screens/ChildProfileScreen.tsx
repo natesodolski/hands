@@ -33,6 +33,7 @@ export default function ChildProfileScreen() {
           {profile.status === 'error' && <SectionCard title="Unable to load profile"><Text accessibilityRole="alert" style={styles.message}>We could not load your child profile. Check your connection and try again.</Text><AppButton label="Retry loading" onPress={() => void refresh()} style={styles.action} /></SectionCard>}
           {profile.status === 'missing' && <SectionCard title="No child profile yet"><Text style={styles.message}>Share what feels helpful about your child whenever you are ready.</Text><AppButton label="Complete Child Profile" onPress={() => openQuestionnaire('create')} style={styles.action} /></SectionCard>}
           {questionnaire && <>
+            {profile.status === 'ready' && <AppButton label="Manage Documents" variant="secondary" onPress={() => navigation.navigate('Documents')} style={styles.action} />}
             <Text style={styles.intro}>Review the information saved to your account. You can update it at any time.</Text>
             {profileSections(questionnaire).map(section => (
               <SectionCard key={section.title} title={section.title}>

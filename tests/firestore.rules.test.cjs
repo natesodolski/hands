@@ -11,7 +11,7 @@ let signedOut;
 
 before(async () => {
   environment = await initializeTestEnvironment({
-    projectId: 'demo-hands-rules',
+    projectId: 'demo-hands',
     firestore: { rules: fs.readFileSync(path.resolve(__dirname, '../firestore.rules'), 'utf8') },
   });
   await environment.clearFirestore();
@@ -33,11 +33,27 @@ test('user A can create and access only their own child and document metadata', 
   const document = doc(userA, 'users', 'user-a', 'children', 'primary', 'documents', 'report-1');
   await assertSucceeds(setDoc(parent, { activeChildId: 'primary' }));
   await assertSucceeds(setDoc(child, { questionnaire: { childAge: '7' } }));
-  await assertSucceeds(setDoc(document, { status: 'pending' }));
+  await assertFails(setDoc(document, { status: 'uploaded' }));
   assert.equal((await assertSucceeds(getDoc(child))).exists(), true);
-  assert.equal((await assertSucceeds(getDoc(document))).exists(), true);
+  assert.equal((await assertSucceeds(getDoc(document))).exists(), false);
   await assertSucceeds(getDocs(collection(userA, 'users', 'user-a', 'children')));
   await assertSucceeds(getDocs(collection(userA, 'users', 'user-a', 'children', 'primary', 'documents')));
+});
+
+test('client may edit only document name and category', async () => {
+  const document = doc(userA, 'users', 'user-a', 'children', 'primary', 'documents', 'server-made');
+  await environment.withSecurityRulesDisabled(async context => {
+    await setDoc(doc(context.firestore(), 'users', 'user-a', 'children', 'primary', 'documents', 'server-made'), {
+      displayName: 'Fictional', originalFilename: 'fictional.pdf', category: 'other', status: 'uploaded',
+      storagePath: 'users/user-a/children/primary/documents/server-made/original.pdf',
+      updatedAt: new Date(),
+    });
+  });
+  const { serverTimestamp } = require('firebase/firestore');
+  await assertSucceeds(updateDoc(document, { displayName: 'New name', category: 'IEP', updatedAt: serverTimestamp() }));
+  await assertFails(updateDoc(document, { status: 'uploaded', sizeBytes: 123, updatedAt: serverTimestamp() }));
+  await assertFails(updateDoc(document, { storagePath: 'other', updatedAt: serverTimestamp() }));
+  await assertFails(deleteDoc(document));
 });
 
 test('user A cannot read, list, create, update, or delete user B child or documents', async () => {

@@ -7,12 +7,13 @@
     "android": "expo start --android",
     "ios": "expo start --ios",
     "web": "expo start --web",
-    "emulators": "npm --prefix functions run build && npx --yes firebase-tools@latest emulators:start --project demo-hands --only auth,firestore,functions",
+    "emulators": "npm --prefix functions run build && npx --cache .npm-cache --yes firebase-tools@latest emulators:start --project demo-hands --only auth,firestore,functions,storage",
     "lint": "expo lint",
     "lint:functions": "eslint functions/src functions/test",
     "typecheck": "tsc --noEmit",
     "test": "tsc -p tests/tsconfig.json && node tests/run.cjs",
-    "test:rules": "npx --yes firebase-tools@latest emulators:exec --project demo-hands-rules --only firestore \"node tests/firestore.rules.test.cjs\""
+    "test:rules": "npx --cache .npm-cache --yes firebase-tools@latest emulators:exec --project demo-hands --only firestore,storage \"node tests/firestore.rules.test.cjs && node tests/storage.rules.test.cjs\"",
+    "test:documents": "npm --prefix functions run build && npx --cache .npm-cache --yes firebase-tools@latest emulators:exec --project demo-hands --only auth,firestore,functions,storage \"node tests/documents.integration.cjs\""
   },
   "dependencies": {
     "@expo/metro-runtime": "~5.0.5",

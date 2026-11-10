@@ -6,6 +6,7 @@ import { AssistantError, createAssistantReply, WindowRateLimiter } from './chat'
 import { logAssistantFailure } from './diagnostics';
 import { generateAssistantResponse, isFunctionsEmulator } from './model';
 import { loadAssistantContext } from './store';
+export { reserveDocument, reconcileDocuments, finalizeDocument, cancelDocument, deleteDocument, onDocumentStored } from './documents';
 
 initializeApp();
 

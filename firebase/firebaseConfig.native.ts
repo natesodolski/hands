@@ -3,6 +3,7 @@ import { getApp, getApps, initializeApp } from 'firebase/app';
 import * as FirebaseAuth from 'firebase/auth';
 import type { Persistence } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
+import { getStorage } from 'firebase/storage';
 import { connectDataEmulators } from './emulators';
 import { firebaseSettings } from './firebaseSettings';
 
@@ -30,4 +31,5 @@ try {
 }
 
 export const db = getFirestore(firebaseApp);
-connectDataEmulators(FirebaseAuth.getAuth(firebaseApp), db);
+export const storage = getStorage(firebaseApp);
+connectDataEmulators(FirebaseAuth.getAuth(firebaseApp), db, storage);

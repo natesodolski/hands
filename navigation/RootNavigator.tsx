@@ -8,6 +8,7 @@ import AppButton from '../components/AppButton';
 import { ActiveChildProvider } from '../firebase/ActiveChildContext';
 import { firebaseApp } from '../firebase/firebaseConfig';
 import ChildProfileScreen from '../screens/ChildProfileScreen';
+import DocumentsScreen from '../screens/DocumentsScreen';
 import LoginScreen from '../screens/LoginScreen';
 import QuestionnaireScreen from '../screens/QuestionnaireScreen';
 import SignupScreen from '../screens/SignupScreen';
@@ -23,6 +24,7 @@ export type AuthStackParamList = {
 export type RootStackParamList = {
   MainTabs: undefined;
   ChildProfile: { updated?: boolean } | undefined;
+  Documents: undefined;
   Questionnaire: { mode: 'create' | 'edit' };
 };
 
@@ -46,6 +48,7 @@ function AppNavigator({ uid }: { uid: string }) {
     <AppStack.Navigator initialRouteName="MainTabs" screenOptions={{ headerTintColor: colors.primary, headerStyle: { backgroundColor: colors.background }, headerShadowVisible: false }}>
       <AppStack.Screen name="MainTabs" component={BottomTabs} options={{ headerShown: false }} />
       <AppStack.Screen name="ChildProfile" component={ChildProfileScreen} options={{ title: 'Child Profile' }} />
+      <AppStack.Screen name="Documents" component={DocumentsScreen} options={{ title: 'Manage Documents' }} />
       <AppStack.Screen name="Questionnaire" component={QuestionnaireScreen} options={{ title: 'Child profile' }} />
     </AppStack.Navigator>
     </ActiveChildProvider>

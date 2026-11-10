@@ -1,0 +1,26 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /users/{uid}/children/{childId}/documents/{documentId}/original.pdf {
+      function owner() {
+        return request.auth != null && request.auth.uid == uid;
+      }
+      function childExists() {
+        return firestore.exists(/databases/(default)/documents/users/$(uid)/children/$(childId));
+      }
+      function record() {
+        return firestore.get(/databases/(default)/documents/users/$(uid)/children/$(childId)/documents/$(documentId));
+      }
+      allow get: if bucket == 'demo-hands.appspot.com' && owner() && childExists() && record().data.status == 'uploaded';
+      allow list, delete, update: if false;
+      allow create: if bucket == 'demo-hands.appspot.com' && owner() && childExists()
+        && resource == null
+        && request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType == 'application/pdf'
+        && record().data.status == 'uploading'
+        && request.resource.metadata.attemptId == record().data.attemptId
+        && record().data.storagePath == 'users/' + uid + '/children/' + childId + '/documents/' + documentId + '/original.pdf';
+    }
+  }
+}

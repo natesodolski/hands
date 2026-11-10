@@ -3,6 +3,8 @@
 # dependencies
 node_modules/
 .npm-cache/
+.test-tools/
+.test-*.log
 
 # Expo
 .expo/
@@ -28,6 +30,9 @@ yarn-debug.*
 yarn-error.*
 firebase-debug.log
 firestore-debug.log
+storage-debug.log
+ui-debug.log
+pubsub-debug.log
 firebase-export-*/
 .firebase-emulator-data/
 

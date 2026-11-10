@@ -15,10 +15,18 @@ export type ChildProfile = {
   updatedAt: Timestamp;
 };
 export type ChildDocumentMetadata = {
-  fileName: string;
+  originalFilename: string;
+  displayName: string;
+  category: 'IEP' | 'evaluation' | 'therapy' | 'medical' | 'other';
   contentType: string;
   sizeBytes: number;
-  status: 'pending' | 'processing' | 'ready' | 'failed';
+  storagePath: string;
+  status: 'uploading' | 'validating' | 'uploaded' | 'failed' | 'deleting';
+  slotHeld: boolean;
+  attemptId: string;
+  errorCode?: string;
+  errorMessage?: string;
+  consentVersion: 1;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 };

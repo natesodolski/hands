@@ -12,7 +12,17 @@ service cloud.firestore {
         allow get, list, create, update, delete: if owns(uid);
 
         match /documents/{documentId} {
-          allow get, list, create, update, delete: if owns(uid);
+          allow get, list: if owns(uid) && exists(/databases/$(database)/documents/users/$(uid)/children/$(childId));
+          allow create, delete: if false;
+          allow update: if owns(uid)
+            && exists(/databases/$(database)/documents/users/$(uid)/children/$(childId))
+            && resource.data.status != 'deleting'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'category', 'updatedAt'])
+            && request.resource.data.displayName is string
+            && request.resource.data.displayName.size() > 0
+            && request.resource.data.displayName.size() <= 120
+            && request.resource.data.category in ['IEP', 'evaluation', 'therapy', 'medical', 'other']
+            && request.resource.data.updatedAt == request.time;
         }
 
         match /conversations/{conversationId}/messages/{messageId} {

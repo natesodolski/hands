@@ -25,6 +25,7 @@ function loadQueryGPT(services) {
       },
     },
     '../firebase/emulators': { useFirebaseEmulators: false, firebaseEmulatorHost: 'localhost' },
+    '../firebase/documentFunctions': { localFunctions: () => ({}) },
   };
   const instance = new Module(file, module);
   instance.filename = file;
