@@ -26,10 +26,25 @@ service cloud.firestore {
         }
 
         match /conversations/{conversationId}/messages/{messageId} {
-          allow get, list, delete: if owns(uid);
-          allow create, update: if owns(uid)
+          allow get, list: if owns(uid)
+            && exists(/databases/$(database)/documents/users/$(uid)/children/$(childId));
+          allow create: if owns(uid)
+            && conversationId == 'default'
+            && messageId.matches('^[A-Za-z0-9_-]{1,128}$')
+            && exists(/databases/$(database)/documents/users/$(uid)/children/$(childId))
+            && request.resource.data.keys().hasOnly(['id', 'childId', 'sender', 'kind', 'text', 'createdAt', 'timestamp'])
+            && request.resource.data.keys().hasAll(['id', 'childId', 'sender', 'kind', 'text', 'createdAt', 'timestamp'])
+            && request.resource.data.id == messageId
             && request.resource.data.get('childId', '') == childId
+            && request.resource.data.sender == 'user'
+            && request.resource.data.kind == 'chat'
+            && request.resource.data.text is string
+            && request.resource.data.text.size() > 0
+            && request.resource.data.text.size() <= 4000
+            && request.resource.data.createdAt is number
+            && request.resource.data.timestamp == request.time
             && get(/databases/$(database)/documents/users/$(uid)).data.get('activeChildId', '') == childId;
+          allow update, delete: if false;
         }
       }
 

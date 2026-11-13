@@ -161,7 +161,7 @@ test('failed user save prevents AI call; retry uses the same user document ID', 
   await assert.rejects(runChatTurn(turn, deps), /Storage unavailable/);
   assert.equal(aiCalls, 0);
   await runChatTurn(turn, deps);
-  assert.deepEqual(ids, ['1', '1', '2']);
+  assert.deepEqual(ids, ['1', '1']);
   assert.equal(aiCalls, 1);
 });
 
@@ -179,10 +179,10 @@ test('retry after backend failure reuses the saved user message', async () => {
   });
   await assert.rejects(runChatTurn(turn, deps), /API unavailable/);
   await runChatTurn(turn, deps);
-  assert.deepEqual(ids, ['1', '2']);
+  assert.deepEqual(ids, ['1']);
 });
 
-test('a development mock reply follows the normal assistant save and history path', async () => {
+test('a development mock reply is displayed while only the user message is client-saved', async () => {
   const turn = makeTurn();
   const saved = [];
   const mockReply = 'Development mock reply: Try one small, comfortable activity together and notice what works. What would you like to explore next?';
@@ -190,30 +190,22 @@ test('a development mock reply follows the normal assistant save and history pat
     save: async message => saved.push(message),
     reply: async id => { assert.equal(id, turn.user.id); return mockReply; },
   }));
-  assert.deepEqual(saved.map(message => [message.id, message.sender, message.kind]), [
-    ['1', 'user', 'chat'], ['2', 'bot', 'chat'],
-  ]);
-  assert.equal(saved[1].text, mockReply);
+  assert.deepEqual(saved.map(message => [message.id, message.sender, message.kind]), [['1', 'user', 'chat']]);
+  assert.equal(turn.assistant.text, mockReply);
   assert.equal(turn.assistantSaved, true);
   assert.deepEqual(mergeMessages([], saved), saved);
 });
 
-test('retry after answer save failure reuses the generated answer without another AI request', async () => {
+test('client never attempts to save an assistant answer', async () => {
   const turn = makeTurn();
-  let botSaves = 0;
   let aiCalls = 0;
-  const answers = [];
   const deps = dependencies({
-    save: async item => {
-      if (item.sender === 'bot') { answers.push(item); if (++botSaves === 1) throw new Error('Save failed'); }
-    },
+    save: async item => { assert.equal(item.sender, 'user'); },
     reply: async () => { aiCalls++; return 'Answer'; },
   });
-  await assert.rejects(runChatTurn(turn, deps), /Save failed/);
   await runChatTurn(turn, deps);
   assert.equal(aiCalls, 1);
   assert.equal(turn.assistantSaved, true);
-  assert.deepEqual(answers[0], answers[1]);
 });
 
 test('simultaneous retries run one AI request', async () => {

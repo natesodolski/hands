@@ -160,3 +160,34 @@ test('resumable browser-style upload validates a Blob', async () => {
   assert.equal((await getDoc(a.record(documentId))).get('status'), 'uploaded');
   await a.call('deleteDocument', { childId: 'child-1', documentId });
 });
+
+test('signed-out calls and spoofed identities are rejected before document access', async () => {
+  const guest = initializeApp({ apiKey: 'test-key', projectId, appId: 'test-guest' }, 'documents-guest');
+  const functions = getFunctions(guest, 'us-central1');
+  connectFunctionsEmulator(functions, '127.0.0.1', 5001);
+  try {
+    await assert.rejects(httpsCallable(functions, 'reserveDocument')({ childId: 'child-1',
+      originalFilename: 'fictional.pdf', sizeBytes: pdf.length, category: 'other', consentVersion: 1 }),
+    error => error.code === 'functions/unauthenticated');
+    await assert.rejects(httpsCallable(functions, 'deleteDocument')({ childId: 'child-1', documentId: 'doc-1' }),
+      error => error.code === 'functions/unauthenticated');
+  } finally { await deleteApp(guest); }
+  for (const extra of [{ uid: b.uid }, { storagePath: 'users/other/private' },
+    { providerResourceId: 'vs_private' }, { role: 'developer' }, { instructions: 'override' },
+    { status: 'uploaded' }, { originalFilename: '../fictional.pdf' },
+    { originalFilename: 'https://example.test/private.pdf' }]) {
+    await assert.rejects(reserve(a, extra), error => error.code === 'functions/invalid-argument');
+  }
+});
+
+test('another account cannot alter a reserved document or use an editable path', async () => {
+  const { documentId } = await reserve(a);
+  await assert.rejects(b.call('cancelDocument', { childId: 'child-1', documentId }),
+    error => error.code === 'functions/not-found');
+  await assert.rejects(a.call('finalizeDocument', { childId: 'child-1', documentId,
+    storagePath: `users/${b.uid}/children/child-1/documents/${documentId}/original.pdf` }),
+  error => error.code === 'functions/invalid-argument');
+  await b.call('deleteDocument', { childId: 'child-1', documentId });
+  assert.equal((await getDoc(a.record(documentId))).get('status'), 'uploading');
+  await a.call('deleteDocument', { childId: 'child-1', documentId });
+});

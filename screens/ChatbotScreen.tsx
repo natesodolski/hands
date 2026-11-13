@@ -103,7 +103,7 @@ export default function ChatbotScreen() {
 
   const messages = mergeMessages(savedMessages, pendingMessages).filter(isConversationMessage);
   const ready = !!childId && historyReady && !loadError;
-  const canSend = ready && !isSending && (!failedTurn || (failedTurn.userSaved && !failedTurn.assistant));
+  const canSend = ready && !isSending && !failedTurn;
 
   const sendTurn = async (turn: ChatTurn) => {
     if (activeRequest.current || !uid || !childId || !ready) return;
@@ -138,9 +138,7 @@ export default function ChatbotScreen() {
             });
           } catch {
             throw new ChatRequestError(
-              message.sender === 'bot'
-                ? 'Your answer is shown, but could not be saved. Retry saving it before continuing.'
-                : 'Your message could not be saved. Check your connection and retry.',
+              'Your message could not be saved. Check your connection and retry.',
               'storage',
             );
           }
@@ -171,9 +169,10 @@ export default function ChatbotScreen() {
     const text = input.trim();
     if (!text || !canSend || activeRequest.current || !uid || !childId) return;
     const collectionRef = messagesRef(childId);
+    const messageId = doc(collectionRef).id;
     const turn: ChatTurn = {
-      user: { id: doc(collectionRef).id, sender: 'user', text, createdAt: Date.now(), kind: 'chat' },
-      assistantId: doc(collectionRef).id,
+      user: { id: messageId, sender: 'user', text, createdAt: Date.now(), kind: 'chat' },
+      assistantId: `reply_${messageId}`,
     };
     setInput('');
     void sendTurn(turn);

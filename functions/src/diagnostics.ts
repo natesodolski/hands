@@ -51,12 +51,14 @@ export function openAIDiagnostic(error: unknown): Diagnostic | undefined {
   return diagnostic;
 }
 
-export function logAssistantFailure(error: AssistantError, emulator: boolean, emit: (...args: unknown[]) => void): void {
+export function logAssistantFailure(error: AssistantError, emulator: boolean, emit: (...args: unknown[]) => void,
+  context?: { correlationId: string; durationMs: number }): void {
   if (error.code !== 'internal') return;
   const diagnostic = emulator ? openAIDiagnostic(error.cause) : undefined;
   if (diagnostic) {
-    emit('askHandsAssistant OpenAI API failure', diagnostic);
+    emit('askHandsAssistant OpenAI API failure', context ? { ...diagnostic, ...context } : diagnostic);
   } else {
-    emit(`askHandsAssistant failed: ${error.diagnostic || 'internal'}`);
+    if (context) emit(`askHandsAssistant failed: ${error.diagnostic || 'internal'}`, context);
+    else emit(`askHandsAssistant failed: ${error.diagnostic || 'internal'}`);
   }
 }

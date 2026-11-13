@@ -28,8 +28,7 @@ export function withCancellation<T>(work: Promise<T>, signal: AbortSignal): Prom
   });
 }
 
-// Keep the turn between retries. Stable document IDs make writes idempotent.
-// If only saving the answer fails, retry saving it without another AI call.
+// Keep the user message ID between retries. The callable saves the assistant reply.
 export async function runChatTurn(turn: ChatTurn, dependencies: TurnDependencies) {
   if (turn.running) return;
   turn.running = true;
@@ -49,11 +48,7 @@ export async function runChatTurn(turn: ChatTurn, dependencies: TurnDependencies
       turn.assistant = { id: turn.assistantId, sender: 'bot', text, createdAt: Math.max(Date.now(), turn.user.createdAt + 1), kind: 'chat' };
       dependencies.onChange();
     }
-    if (!turn.assistantSaved) {
-      await withCancellation(dependencies.save(turn.assistant), dependencies.signal);
-      checkActive();
-      turn.assistantSaved = true;
-    }
+    turn.assistantSaved = true;
   } finally {
     turn.running = false;
   }

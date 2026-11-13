@@ -84,7 +84,16 @@ test('signed-out requests cannot access parents, children, documents, or chat', 
 
 test('chat messages must be tagged for the active child', async () => {
   const messages = collection(userA, 'users', 'user-a', 'children', 'primary', 'conversations', 'default', 'messages');
-  await assertSucceeds(setDoc(doc(messages, 'valid'), { childId: 'primary', sender: 'user', text: 'fictional' }));
-  await assertFails(setDoc(doc(messages, 'wrong-child'), { childId: 'other', sender: 'user', text: 'fictional' }));
-  await assertFails(setDoc(doc(messages, 'missing-child'), { sender: 'user', text: 'fictional' }));
+  const { serverTimestamp } = require('firebase/firestore');
+  const payload = (id, extra = {}) => ({ id, childId: 'primary', sender: 'user', kind: 'chat',
+    text: 'fictional', createdAt: Date.now(), timestamp: serverTimestamp(), ...extra });
+  await assertSucceeds(setDoc(doc(messages, 'valid'), payload('valid')));
+  await assertFails(setDoc(doc(messages, 'wrong-child'), payload('wrong-child', { childId: 'other' })));
+  await assertFails(setDoc(doc(messages, 'missing-child'), payload('missing-child', { childId: '' })));
+  await assertFails(setDoc(doc(messages, 'forged-bot'), payload('forged-bot', { sender: 'bot' })));
+  await assertFails(setDoc(doc(messages, 'forged-role'), payload('forged-role', { role: 'system' })));
+  await assertFails(setDoc(doc(messages, 'long'), payload('long', { text: 'x'.repeat(4001) })));
+  await assertFails(updateDoc(doc(messages, 'valid'), { sender: 'bot' }));
+  await assertFails(deleteDoc(doc(messages, 'valid')));
+  await assertFails(setDoc(doc(userA, 'users/user-a/children/primary/conversations/default/assistantRequests/valid'), { status: 'completed' }));
 });

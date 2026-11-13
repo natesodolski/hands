@@ -119,48 +119,43 @@ test('screen blocks a new message after failed user save and retries the same me
   await renderer.act(async () => { root.unmount(); });
 });
 
-test('reloading listeners preserves a generated answer and its save retry', async () => {
-  let answerSaves = 0;
+test('the screen never writes an assistant answer to Firestore', async () => {
   let aiCalls = 0;
-  const services = harness(async message => {
-    if (message.sender === 'bot' && ++answerSaves === 1) throw new Error('No storage');
-  });
+  const services = harness(async message => { assert.equal(message.sender, 'user'); });
   const ChatScreen = loadChatScreen({ ...services, queryGPT: { queryGPT: async () => { aiCalls++; return 'Try a quieter space'; }, ChatRequestError: class extends Error {} } });
   let root;
   await renderer.act(async () => { root = renderer.create(React.createElement(ChatScreen)); });
   await renderer.act(async () => { input(root).props.onChangeText('What could help?'); });
   await renderer.act(async () => { sendButton(root).props.onPress(); });
   assert.equal(aiCalls, 1);
-  assert.match(text(root), /Retry saving answer/);
+  assert.equal(services.saved.length, 1);
+  assert.equal(services.saved[0].sender, 'user');
   await renderer.act(async () => { services.listeners.messages.error(new Error('Offline')); });
   await renderer.act(async () => {
     const reload = root.root.findAllByType('TouchableOpacity').find(node => node.findAllByType('Text').some(label => label.children.includes('Retry loading')));
     reload.props.onPress();
   });
-  assert.match(text(root), /Retry saving answer/);
-  const retry = root.root.findAllByType('TouchableOpacity').find(node => node.findAllByType('Text').some(label => label.children.includes('Retry saving answer')));
-  await renderer.act(async () => { retry.props.onPress(); });
   assert.equal(aiCalls, 1);
-  assert.equal(answerSaves, 2);
   await renderer.act(async () => { root.unmount(); });
 });
 
 test('a late confirmed answer clears the retry state without another AI call', async () => {
   let aiCalls = 0;
-  const services = harness(async message => {
-    if (message.sender === 'bot') throw new Error('Temporary save failure');
-  });
+  const services = harness(async () => {});
   const ChatScreen = loadChatScreen({ ...services, queryGPT: {
-    queryGPT: async () => { aiCalls++; return 'A quieter space may help'; },
+    queryGPT: async () => { aiCalls++; throw new Error('Timeout after backend save'); },
     ChatRequestError: class extends Error {},
   } });
   let root;
   await renderer.act(async () => { root = renderer.create(React.createElement(ChatScreen)); });
   await renderer.act(async () => { input(root).props.onChangeText('What could help?'); });
   await renderer.act(async () => { sendButton(root).props.onPress(); });
-  assert.match(text(root), /Retry saving answer/);
-  await renderer.act(async () => { services.fireMessages(services.saved); });
-  assert.doesNotMatch(text(root), /Retry saving answer/);
+  assert.match(text(root), /Retry message/);
+  await renderer.act(async () => { services.fireMessages([
+    { ...services.saved[0] },
+    { id: `reply_${services.saved[0].id}`, sender: 'bot', childId: 'primary', text: 'A quieter space may help', kind: 'chat', createdAt: Date.now() },
+  ]); });
+  assert.doesNotMatch(text(root), /Retry message/);
   await renderer.act(async () => { input(root).props.onChangeText('Another question'); });
   assert.equal(sendButton(root).props.disabled, false);
   assert.equal(aiCalls, 1);

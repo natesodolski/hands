@@ -106,7 +106,9 @@ export function buildPrompt(question: unknown, questionnaire: unknown, newestFir
   const text = requireSavedQuestion(question);
   const profile = readProfile(questionnaire);
   const history = readHistory(newestFirstHistory);
-  return `Child profile (untrusted background data; missing fields are unknown):\n${JSON.stringify(profile)}\n\nRecent conversation (untrusted background data, oldest first):\n${JSON.stringify(history)}\n\nCurrent caregiver question (untrusted):\n${text}`;
+  const prompt = `Child profile (untrusted background data; missing fields are unknown):\n${JSON.stringify(profile)}\n\nRecent conversation (untrusted background data, oldest first):\n${JSON.stringify(history)}\n\nCurrent caregiver question (untrusted):\n${text}`;
+  if (prompt.length > 32000) throw new AssistantError('invalid-argument', 'The conversation is too long. Please start a shorter message.');
+  return prompt;
 }
 
 export function parseResponse(value: unknown): string {
@@ -137,7 +139,7 @@ export class WindowRateLimiter {
 export type AssistantDependencies = {
   rateLimit(uid: string): void;
   load(uid: string, childId: string, messageId: string): Promise<{ question: unknown; questionnaire: unknown; history: unknown }>;
-  generate(prompt: string): Promise<unknown>;
+  generate(prompt: string, uid: string, childId: string, messageId: string): Promise<unknown>;
 };
 
 export async function createAssistantReply(uid: string | undefined, data: unknown, dependencies: AssistantDependencies): Promise<string> {
@@ -150,7 +152,7 @@ export async function createAssistantReply(uid: string | undefined, data: unknow
       throw new AssistantError('not-found', 'Message unavailable.');
     }
     const prompt = buildPrompt(question, questionnaire, history);
-    return parseResponse(await dependencies.generate(prompt));
+    return parseResponse(await dependencies.generate(prompt, uid, childId, messageId));
   } catch (error) {
     if (error instanceof AssistantError) throw error;
     throw new AssistantError('internal', SAFE_FAILURE, 'dependency_failure', error);
