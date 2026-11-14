@@ -30,6 +30,7 @@ function loadScreen(name, services) {
     '../components/YesNoQuestion': { default: props => React.createElement('YesNo', props) },
     '../firebase/ActiveChildContext': { useActiveChild: () => ({ state: services.state, refresh: services.refresh }) },
     '../firebase/childProfiles': services.profiles,
+    '../firebase/emulators': { useFirebaseEmulators: true },
     '../firebase/firebaseConfig': { firebaseApp: {} },
     '../utils/onboarding': require('../.test-build/onboarding'),
     '../utils/questionnaireDraft': require('../.test-build/questionnaireDraft'),
@@ -109,7 +110,7 @@ test('legacy fallback can be reviewed and missing profile opens questionnaire', 
   assert.match(text(root), /Child's age 7/);
   services.state = { status: 'missing' };
   await renderer.act(async () => { root.update(React.createElement(Screen)); });
-  button(root, 'Complete Child Profile').props.onPress();
+  button(root, 'Complete questionnaire').props.onPress();
   assert.deepEqual(services.calls.navigations, [['Questionnaire', { mode: 'create' }]]);
   await renderer.act(async () => { root.unmount(); });
 });

@@ -7,6 +7,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import AppButton from '../components/AppButton';
 import SectionCard from '../components/SectionCard';
 import { useActiveChild } from '../firebase/ActiveChildContext';
+import { useFirebaseEmulators } from '../firebase/emulators';
 import type { RootStackParamList } from '../navigation/RootNavigator';
 import { colors, spacing, type } from '../theme';
 import { profileSections } from '../utils/profileDisplay';
@@ -16,6 +17,7 @@ export default function ChildProfileScreen() {
   const route = useRoute<RouteProp<RootStackParamList, 'ChildProfile'>>();
   const { state: profile, refresh } = useActiveChild();
   const questionnaire = profile.status === 'ready' ? profile.child.questionnaire : profile.status === 'legacy' ? profile.questionnaire : null;
+  const pdfOnly = profile.status === 'ready' && Object.keys(profile.child.questionnaire).length === 0;
 
   const openQuestionnaire = (mode: 'create' | 'edit') => navigation.navigate('Questionnaire', { mode });
 
@@ -31,16 +33,16 @@ export default function ChildProfileScreen() {
           {profile.status === 'loading' && <View style={styles.status}><ActivityIndicator color={colors.primary} accessibilityLabel="Loading profile" /><Text style={styles.message}>Loading your child profile…</Text></View>}
           {profile.status === 'signedOut' && <Text accessibilityRole="alert" style={styles.message}>Please sign in to view your child profile.</Text>}
           {profile.status === 'error' && <SectionCard title="Unable to load profile"><Text accessibilityRole="alert" style={styles.message}>We could not load your child profile. Check your connection and try again.</Text><AppButton label="Retry loading" onPress={() => void refresh()} style={styles.action} /></SectionCard>}
-          {profile.status === 'missing' && <SectionCard title="No child profile yet"><Text style={styles.message}>Share what feels helpful about your child whenever you are ready.</Text><AppButton label="Complete Child Profile" onPress={() => openQuestionnaire('create')} style={styles.action} /></SectionCard>}
+          {profile.status === 'missing' && <SectionCard title="Start your child's profile"><Text style={styles.message}>Choose how you would like to begin.</Text><AppButton label="Complete questionnaire" onPress={() => openQuestionnaire('create')} style={styles.action} /><AppButton label="Upload a PDF" variant="secondary" disabled={!useFirebaseEmulators} onPress={() => navigation.navigate('Documents')} style={styles.action} />{!useFirebaseEmulators && <Text style={styles.message}>PDF upload is available in the local development environment.</Text>}</SectionCard>}
           {questionnaire && <>
             {profile.status === 'ready' && <AppButton label="Manage Documents" variant="secondary" onPress={() => navigation.navigate('Documents')} style={styles.action} />}
-            <Text style={styles.intro}>Review the information saved to your account. You can update it at any time.</Text>
-            {profileSections(questionnaire).map(section => (
+            <Text style={styles.intro}>{pdfOnly ? 'Your profile is ready for a PDF. PDFs are stored locally and do not fill in questionnaire answers or provide context to the Assistant. You can add answers anytime.' : 'Review the information saved to your account. You can update it at any time.'}</Text>
+            {!pdfOnly && profileSections(questionnaire).map(section => (
               <SectionCard key={section.title} title={section.title}>
                 {section.answers.map(answer => <View key={answer.label} style={styles.answerRow}><Text style={styles.answerLabel}>{answer.label}</Text><Text style={styles.answerValue}>{answer.value}</Text></View>)}
               </SectionCard>
             ))}
-            <AppButton label="Update Child Profile" onPress={() => openQuestionnaire('edit')} style={styles.action} />
+            <AppButton label={pdfOnly ? 'Add questionnaire answers' : 'Update Child Profile'} onPress={() => openQuestionnaire('edit')} style={styles.action} />
           </>}
         </View>
       </ScrollView>

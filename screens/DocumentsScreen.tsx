@@ -8,9 +8,10 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import AppButton from '../components/AppButton';
 import SectionCard from '../components/SectionCard';
 import { useActiveChild } from '../firebase/ActiveChildContext';
+import { createChildProfile } from '../firebase/childProfiles';
 import { firebaseApp } from '../firebase/firebaseConfig';
 import { type UploadPolicy, uploadNotice } from '../firebase/documentConsent';
-import { type Category, type DocumentRecord, deleteDocument, editDocument, getUploadPolicy, listenDocuments, reconcile, uploadDocument } from '../firebase/documentService';
+import { type Category, type DocumentRecord, deleteDocument, editDocument, getUploadPolicy, listenDocuments, reconcile, uploadDocument, validatePickedPdf } from '../firebase/documentService';
 import { useFirebaseEmulators } from '../firebase/emulators';
 import { colors, spacing, type } from '../theme';
 
@@ -36,7 +37,7 @@ function formatDate(value: DocumentRecord['createdAt']) {
 }
 
 export default function DocumentsScreen() {
-  const { state } = useActiveChild();
+  const { state, refresh } = useActiveChild();
   const uid = getAuth(firebaseApp).currentUser?.uid;
   const child = state.status === 'ready' ? state.child : null;
   const [items, setItems] = useState<DocumentRecord[]>([]);
@@ -45,6 +46,7 @@ export default function DocumentsScreen() {
   const [error, setError] = useState('');
   const [policy, setPolicy] = useState<UploadPolicy | null>(null);
   const [selected, setSelected] = useState<{ asset: DocumentPickerAsset; retryId?: string } | null>(null);
+  const [startingProfile, setStartingProfile] = useState(false);
   const [consent, setConsent] = useState(false);
   const [category, setCategory] = useState<Category>('other');
   const [busy, setBusy] = useState(false);
@@ -54,10 +56,13 @@ export default function DocumentsScreen() {
   const [name, setName] = useState('');
   const task = useRef<UploadTask | null>(null);
   const cancelled = useRef(false);
+  const pendingFirstPdf = useRef<DocumentPickerAsset | null>(null);
+  const startingProfileRef = useRef(false);
 
   useEffect(() => {
     setItems([]); setLoading(true); setError(''); setOffline(false);
-    setPolicy(null); setSelected(null); setConsent(false);
+    setPolicy(null); setSelected(child && pendingFirstPdf.current ? { asset: pendingFirstPdf.current } : null); setConsent(false);
+    if (child) pendingFirstPdf.current = null;
     if (!child || !uid || !useFirebaseEmulators) { setLoading(false); return; }
     let live = true;
     const unsubscribe = listenDocuments(child.id, (next, fromCache) => {
@@ -69,6 +74,30 @@ export default function DocumentsScreen() {
       .catch(() => { if (live) setError('Upload consent is unavailable. Check the local emulators and reopen this screen.'); });
     return () => { live = false; unsubscribe(); };
   }, [child?.id, uid]);
+
+  async function pickFirstPdf() {
+    if (state.status !== 'missing' || !uid || !useFirebaseEmulators || startingProfileRef.current) return;
+    startingProfileRef.current = true;
+    setStartingProfile(true);
+    setError('');
+    try {
+      const picked = await DocumentPicker.getDocumentAsync({ type: 'application/pdf', copyToCacheDirectory: true, multiple: false });
+      if (picked.canceled || !picked.assets?.[0]) return;
+      const asset = picked.assets[0];
+      validatePickedPdf(asset);
+      if (getAuth(firebaseApp).currentUser?.uid !== uid) throw new Error('Account changed.');
+      await createChildProfile({});
+      pendingFirstPdf.current = asset;
+      await refresh();
+    } catch (cause) {
+      setError(cause instanceof Error && cause.message.includes('10 MiB')
+        ? 'Choose a PDF up to 10 MiB.'
+        : 'Could not start the PDF upload. Check your connection and try again.');
+    } finally {
+      startingProfileRef.current = false;
+      setStartingProfile(false);
+    }
+  }
 
   async function pick(retryId?: string) {
     if (!child || !policy || busy || selected) return;
@@ -126,8 +155,11 @@ export default function DocumentsScreen() {
   return <SafeAreaView style={styles.safe} edges={['bottom']}><ScrollView contentContainerStyle={styles.scroll}>
     <View style={styles.content}>
       <Text accessibilityRole="header" style={styles.title}>Manage Documents</Text>
-      <Text style={styles.muted}>{child ? `Documents for ${child.displayName}` : 'Choose a child profile to manage documents.'}</Text>
+      <Text style={styles.muted}>{child ? `Documents for ${child.displayName}` : state.status === 'missing' ? 'Select a PDF to begin your child profile.' : 'Choose a child profile to manage documents.'}</Text>
       {!useFirebaseEmulators && <Text accessibilityRole="alert" style={styles.error}>Local document storage is disabled. Enable the Firebase emulators to use this screen.</Text>}
+      {state.status === 'missing' && useFirebaseEmulators && <SectionCard title="Start with a PDF"><Text style={styles.body}>Choose a PDF to start your child's profile. You will review the upload notice before anything is uploaded.</Text><AppButton label="Select PDF" loading={startingProfile} onPress={() => void pickFirstPdf()} style={styles.action} /></SectionCard>}
+      {state.status === 'error' && <AppButton label="Retry loading profile" onPress={() => void refresh()} style={styles.action} />}
+      {!child && !!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
       {child && useFirebaseEmulators && <>
         <SectionCard title="Upload a PDF">
           <Text style={styles.body}>Choose a PDF to review its upload notice.</Text>

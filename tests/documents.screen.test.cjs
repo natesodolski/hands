@@ -23,7 +23,12 @@ function loadScreen(services) {
     'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
     '../components/AppButton': { __esModule: true, default: ({ label, onPress, disabled }) => React.createElement('Button', { onPress, disabled }, label) },
     '../components/SectionCard': { __esModule: true, default: ({ title, children }) => React.createElement('Card', {}, React.createElement('Text', {}, title), children) },
-    '../firebase/ActiveChildContext': { useActiveChild: () => ({ state: services.state }) },
+    '../firebase/ActiveChildContext': { useActiveChild: () => ({ state: services.state, refresh: async () => services.refresh?.() }) },
+    '../firebase/childProfiles': { createChildProfile: async questionnaire => {
+      services.createdProfiles = (services.createdProfiles || 0) + 1;
+      assert.deepEqual(questionnaire, {});
+      return 'new-child';
+    } },
     '../firebase/firebaseConfig': { firebaseApp: {} },
     '../firebase/documentConsent': { uploadNotice: (file, child) => `${file} will be uploaded for ${child}` },
     '../firebase/documentService': {
@@ -35,6 +40,9 @@ function loadScreen(services) {
       reconcile: async () => {},
       getUploadPolicy: async () => ({ consentVersion: 2, processingMode: 'local-only', storage: 'Firebase development emulators' }),
       uploadDocument: async () => { services.uploads = (services.uploads || 0) + 1; },
+      validatePickedPdf: asset => {
+        if (!asset.name?.endsWith('.pdf') || !asset.size || asset.size > 10 * 1024 * 1024) throw new Error('Choose a PDF up to 10 MiB.');
+      },
     },
     '../firebase/emulators': { useFirebaseEmulators: services.emulators ?? true },
     '../theme': {
@@ -110,5 +118,29 @@ test('each selected PDF requires consent and cancel uploads no bytes', async () 
   assert.equal(services.uploads, 0);
   await renderer.act(async () => { await button('Select PDF').props.onPress(); });
   assert.equal(button('Upload this PDF').props.disabled, true);
+  await renderer.act(async () => { root.unmount(); });
+});
+
+test('first PDF selection creates a child only for a valid file and opens consent review', async () => {
+  const services = { auth: { currentUser: { uid: 'user-a' } }, listeners: [], uploads: 0,
+    picked: { canceled: true }, state: { status: 'missing' } };
+  services.refresh = () => { services.state = { status: 'ready', child: { id: 'new-child', displayName: 'Child profile' } }; };
+  const Screen = loadScreen(services);
+  let root;
+  await renderer.act(async () => { root = renderer.create(React.createElement(Screen)); });
+  const button = label => root.root.findAllByType('Button').find(node => node.children.join(' ') === label);
+  assert.match(shown(root), /Start with a PDF/);
+  await renderer.act(async () => { await button('Select PDF').props.onPress(); });
+  assert.equal(services.createdProfiles || 0, 0);
+  services.picked = { canceled: false, assets: [{ name: 'wrong.txt', size: 100, uri: 'file:///wrong.txt' }] };
+  await renderer.act(async () => { await button('Select PDF').props.onPress(); });
+  assert.equal(services.createdProfiles || 0, 0);
+  assert.match(shown(root), /Choose a PDF up to 10 MiB/);
+  services.picked = { canceled: false, assets: [{ name: 'fictional.pdf', size: 100, uri: 'file:///fictional.pdf' }] };
+  await renderer.act(async () => { await button('Select PDF').props.onPress(); root.update(React.createElement(Screen)); });
+  assert.equal(services.createdProfiles, 1);
+  assert.match(shown(root), /fictional.pdf will be uploaded for Child profile/);
+  assert.equal(button('Upload this PDF').props.disabled, true);
+  assert.equal(services.uploads, 0);
   await renderer.act(async () => { root.unmount(); });
 });
