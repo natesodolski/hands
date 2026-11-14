@@ -9,9 +9,13 @@ const { PDFDocument } = require('../functions/node_modules/pdf-lib');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createRequire } = require('node:module');
+const { spawnSync } = require('node:child_process');
 const requireFunctions = createRequire(path.resolve(__dirname, '../functions/package.json'));
 const { initializeApp: initializeAdmin, deleteApp: deleteAdmin } = requireFunctions('firebase-admin/app');
 const { getFirestore: getAdminFirestore } = requireFunctions('firebase-admin/firestore');
+const { getStorage: getAdminStorage } = requireFunctions('firebase-admin/storage');
+const { Timestamp } = requireFunctions('firebase-admin/firestore');
+const { requestDocumentDeletion, runDocumentCleanup, retentionEligible, RETENTION } = require('../functions/lib/documentCleanup');
 
 const projectId = 'demo-hands';
 let a;
@@ -43,7 +47,7 @@ async function account(label) {
 
 async function reserve(client, extra = {}) {
   const result = await client.call('reserveDocument', { childId: 'child-1', originalFilename: 'fictional.pdf', sizeBytes: pdf.length,
-    category: 'other', consentVersion: 1, ...extra });
+    category: 'other', consentVersion: 2, processingMode: 'local-only', ...extra });
   client.attempts.set(result.documentId, result.attemptId);
   return result;
 }
@@ -69,6 +73,9 @@ test('uploads validate, list, edit, and delete idempotently', async () => {
   let snapshot = await getDoc(a.record(documentId));
   assert.equal(snapshot.get('status'), 'uploaded');
   assert.equal(snapshot.get('sizeBytes'), pdf.length);
+  assert.equal(snapshot.get('consentReceipt.version'), 2);
+  assert.equal(snapshot.get('consentReceipt.processingMode'), 'local-only');
+  assert.ok(snapshot.get('consentReceipt.acknowledgedAt'));
   await updateDoc(a.record(documentId), { displayName: 'Renamed', category: 'IEP', updatedAt: serverTimestamp() });
   snapshot = await getDoc(a.record(documentId));
   assert.equal(snapshot.get('displayName'), 'Renamed');
@@ -167,7 +174,7 @@ test('signed-out calls and spoofed identities are rejected before document acces
   connectFunctionsEmulator(functions, '127.0.0.1', 5001);
   try {
     await assert.rejects(httpsCallable(functions, 'reserveDocument')({ childId: 'child-1',
-      originalFilename: 'fictional.pdf', sizeBytes: pdf.length, category: 'other', consentVersion: 1 }),
+      originalFilename: 'fictional.pdf', sizeBytes: pdf.length, category: 'other', consentVersion: 2, processingMode: 'local-only' }),
     error => error.code === 'functions/unauthenticated');
     await assert.rejects(httpsCallable(functions, 'deleteDocument')({ childId: 'child-1', documentId: 'doc-1' }),
       error => error.code === 'functions/unauthenticated');
@@ -182,6 +189,9 @@ test('signed-out calls and spoofed identities are rejected before document acces
 
 test('another account cannot alter a reserved document or use an editable path', async () => {
   const { documentId } = await reserve(a);
+  await setDoc(doc(a.db, `users/${a.uid}/children/child-2`), { displayName: 'Other fictional child' });
+  assert.equal((await a.call('deleteDocument', { childId: 'child-2', documentId })).status, 'completed');
+  assert.equal((await getDoc(a.record(documentId))).get('status'), 'uploading');
   await assert.rejects(b.call('cancelDocument', { childId: 'child-1', documentId }),
     error => error.code === 'functions/not-found');
   await assert.rejects(a.call('finalizeDocument', { childId: 'child-1', documentId,
@@ -190,4 +200,107 @@ test('another account cannot alter a reserved document or use an editable path',
   await b.call('deleteDocument', { childId: 'child-1', documentId });
   assert.equal((await getDoc(a.record(documentId))).get('status'), 'uploading');
   await a.call('deleteDocument', { childId: 'child-1', documentId });
+});
+
+test('consent policy is local-only and stale or forged consent is rejected', async () => {
+  const policy = await a.call('documentUploadPolicy', { childId: 'child-1' });
+  assert.deepEqual(policy, { consentVersion: 2, processingMode: 'local-only', storage: 'Firebase development emulators' });
+  for (const extra of [{ consentVersion: 1 }, { processingMode: 'external-ai' }, { consentVersion: undefined }]) {
+    await assert.rejects(reserve(a, extra), error => error.code === 'functions/invalid-argument');
+  }
+  await assert.rejects(a.call('documentUploadPolicy', { childId: 'child-1', uid: b.uid }),
+    error => error.code === 'functions/invalid-argument');
+});
+
+test('deletion removes nested records and retains only a private tombstone', async () => {
+  const { documentId } = await reserve(a);
+  await upload(a, documentId, pdf);
+  await a.call('finalizeDocument', { childId: 'child-1', documentId });
+  const db = getAdminFirestore(admin);
+  const record = db.doc(a.record(documentId).path);
+  const page = record.collection('pages').doc('page-1');
+  const chunk = page.collection('chunks').doc('chunk-1');
+  await page.set({ text: 'synthetic page' });
+  await chunk.set({ text: 'synthetic chunk' });
+  assert.equal((await a.call('deleteDocument', { childId: 'child-1', documentId })).status, 'completed');
+  assert.equal((await page.get()).exists, false);
+  assert.equal((await chunk.get()).exists, false);
+  assert.equal((await record.get()).exists, false);
+  const job = record.parent.parent.collection('documentDeletionJobs').doc(documentId);
+  assert.equal((await job.get()).get('status'), 'completed');
+  assert.equal((await job.get()).get('steps'), undefined);
+  await assert.rejects(getDoc(doc(a.db, job.path)));
+});
+
+test('partial provider cleanup retries without deleting shared resources', async () => {
+  const { documentId } = await reserve(a);
+  const db = getAdminFirestore(admin);
+  const identity = { uid: a.uid, childId: 'child-1', documentId };
+  const bucket = getAdminStorage(admin).bucket('demo-hands.appspot.com');
+  const shared = { untouched: true };
+  let calls = 0;
+  const adapter = { id: 'fake-provider', removeDocumentResources: async given => {
+    assert.deepEqual(given, identity);
+    assert.equal(shared.untouched, true);
+    if (++calls === 1) throw new Error('provider temporarily unavailable');
+  } };
+  assert.equal(await requestDocumentDeletion(db, identity, 'owner'), 'pending');
+  assert.equal((await runDocumentCleanup(db, bucket, identity, [adapter], true)).status, 'pending');
+  assert.equal((await db.doc(a.record(documentId).path).get()).get('status'), 'deleting');
+  assert.equal((await runDocumentCleanup(db, bucket, identity, [adapter], true)).status, 'completed');
+  assert.equal(shared.untouched, true);
+  assert.equal(calls, 2);
+  assert.equal((await runDocumentCleanup(db, bucket, identity, [adapter], true)).status, 'completed');
+});
+
+test('retention selects abandoned and failed records but preserves active and valid files', async () => {
+  const now = Date.now();
+  const old = Timestamp.fromMillis(now - RETENTION.failedMs - 1000);
+  const recent = Timestamp.fromMillis(now - 1000);
+  assert.equal(retentionEligible({ status: 'uploading', updatedAt: old }, now), true);
+  assert.equal(retentionEligible({ status: 'failed', updatedAt: old }, now), true);
+  assert.equal(retentionEligible({ status: 'uploading', updatedAt: recent }, now), false);
+  assert.equal(retentionEligible({ status: 'uploaded', updatedAt: old }, now), false);
+  assert.equal(retentionEligible({ status: 'deleting', updatedAt: old }, now), false);
+  assert.equal(retentionEligible({ status: 'validating', updatedAt: old }, now), false);
+  assert.equal(retentionEligible({ status: 'validating', updatedAt: old, workerLeaseUntil: recent }, now), true);
+  const { documentId } = await reserve(a);
+  const record = getAdminFirestore(admin).doc(a.record(documentId).path);
+  await record.update({ updatedAt: old });
+  const identity = { uid: a.uid, childId: 'child-1', documentId };
+  assert.equal(await requestDocumentDeletion(getAdminFirestore(admin), identity, 'retention', now), 'pending');
+  await runDocumentCleanup(getAdminFirestore(admin), getAdminStorage(admin).bucket('demo-hands.appspot.com'), identity, [], true);
+  assert.equal((await record.get()).exists, false);
+});
+
+test('an authenticated upload heartbeat renews activity only for its current attempt', async () => {
+  const { documentId, attemptId } = await reserve(a);
+  const record = getAdminFirestore(admin).doc(a.record(documentId).path);
+  const old = Timestamp.fromMillis(Date.now() - RETENTION.abandonedUploadMs - 1000);
+  await record.update({ updatedAt: old });
+  await assert.rejects(a.call('heartbeatDocumentUpload', { childId: 'child-1', documentId,
+    attemptId: '00000000-0000-0000-0000-000000000000' }), error => error.code === 'functions/not-found');
+  assert.equal((await record.get()).get('updatedAt').toMillis(), old.toMillis());
+  await a.call('heartbeatDocumentUpload', { childId: 'child-1', documentId, attemptId });
+  assert.equal(retentionEligible((await record.get()).data(), Date.now()), false);
+  await a.call('deleteDocument', { childId: 'child-1', documentId });
+});
+
+test('local cleanup dry-run leaves eligible data and execute removes it', async () => {
+  const db = getAdminFirestore(admin);
+  const record = db.doc(`users/${a.uid}/children/child-1/documents/expired-cli-test`);
+  await record.set({ storagePath: `users/${a.uid}/children/child-1/documents/expired-cli-test/original.pdf`,
+    status: 'failed', slotHeld: false, updatedAt: Timestamp.fromMillis(Date.now() - RETENTION.failedMs - 1000) });
+  const invoke = args => {
+    const result = spawnSync(process.execPath, ['functions/scripts/cleanup.cjs', ...args], {
+      cwd: path.resolve(__dirname, '..'), encoding: 'utf8', env: process.env, timeout: 30000,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.doesNotMatch(result.stdout + result.stderr, /fictional\.pdf|synthetic page|diagnosis/i);
+    return JSON.parse(result.stdout.trim());
+  };
+  assert.ok(invoke([]).eligible >= 1);
+  assert.equal((await record.get()).exists, true);
+  assert.ok(invoke(['--execute']).completed >= 1);
+  assert.equal((await record.get()).exists, false);
 });

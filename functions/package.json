@@ -7,7 +7,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node test/chat.test.cjs"
+    "test": "npm run build && node test/chat.test.cjs && node test/documentCleanup.test.cjs"
   },
   "dependencies": {
     "firebase-admin": "^13.0.0",

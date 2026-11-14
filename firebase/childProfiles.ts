@@ -26,7 +26,7 @@ export type ChildDocumentMetadata = {
   attemptId: string;
   errorCode?: string;
   errorMessage?: string;
-  consentVersion: 1;
+  consentReceipt: { version: 2; processingMode: 'local-only'; acknowledgedAt: Timestamp };
   createdAt: Timestamp;
   updatedAt: Timestamp;
 };

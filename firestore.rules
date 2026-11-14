@@ -25,6 +25,14 @@ service cloud.firestore {
             && request.resource.data.updatedAt == request.time;
         }
 
+        match /documentDeletionJobs/{documentId} {
+          allow read, write: if false;
+        }
+
+        match /documents/{documentId}/{nested=**} {
+          allow read, write: if false;
+        }
+
         match /conversations/{conversationId}/messages/{messageId} {
           allow get, list: if owns(uid)
             && exists(/databases/$(database)/documents/users/$(uid)/children/$(childId));

@@ -28,6 +28,7 @@ function loadService(captured) {
     } } },
     './childProfiles': { validChildId: value => /^[A-Za-z0-9_-]{1,128}$/.test(value) },
     './emulators': { useFirebaseEmulators: true },
+    './documentConsent': { validUploadPolicy: value => value?.consentVersion === 2 && value?.processingMode === 'local-only' },
   };
   const instance = new Module(file, module);
   instance.filename = file;
@@ -45,9 +46,23 @@ test('first upload omits documentId from the callable payload', async () => {
   const captured = {};
   const service = loadService(captured);
   await assert.rejects(service.uploadDocument('child-1', { name: 'fictional.pdf', size: 10, uri: 'file:///test', mimeType: 'application/pdf' },
-    'evaluation', undefined, () => {}, () => {}, () => false), /stop after reservation payload/);
+    'evaluation', undefined, { consentVersion: 2, processingMode: 'local-only' }, true,
+    () => {}, () => {}, () => false), /stop after reservation payload/);
   assert.equal(Object.hasOwn(captured.reserve, 'documentId'), false);
   assert.equal(captured.reserve.childId, 'child-1');
+  assert.equal(captured.reserve.consentVersion, 2);
+  assert.equal(captured.reserve.processingMode, 'local-only');
+});
+
+test('unacknowledged or unknown processing mode never reserves an upload', async () => {
+  const captured = {};
+  const service = loadService(captured);
+  const asset = { name: 'fictional.pdf', size: 10, uri: 'file:///test', mimeType: 'application/pdf' };
+  await assert.rejects(service.uploadDocument('child-1', asset, 'other', undefined,
+    { consentVersion: 2, processingMode: 'local-only' }, false, () => {}, () => {}, () => false));
+  await assert.rejects(service.uploadDocument('child-1', asset, 'other', undefined,
+    { consentVersion: 2, processingMode: 'external-ai' }, true, () => {}, () => {}, () => false));
+  assert.equal(captured.reserve, undefined);
 });
 
 test('renaming targets the document record, including its ID', async () => {

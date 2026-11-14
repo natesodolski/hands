@@ -7,7 +7,7 @@ import { AssistantError, createAssistantReply, parseResponse, WindowRateLimiter 
 import { logAssistantFailure } from './diagnostics';
 import { generateAssistantResponse, isFunctionsEmulator } from './model';
 import { loadAssistantContext, withStoredReply } from './store';
-export { reserveDocument, reconcileDocuments, finalizeDocument, cancelDocument, deleteDocument, onDocumentStored } from './documents';
+export { reserveDocument, heartbeatDocumentUpload, reconcileDocuments, documentUploadPolicy, finalizeDocument, cancelDocument, deleteDocument, onDocumentStored } from './documents';
 
 initializeApp();
 

@@ -1,4 +1,4 @@
-# Hands
+﻿# Hands
 
 Hands is an Expo/React Native support app for parents and caregivers. Firebase Authentication identifies users; Firestore stores child profiles and conversation history.
 
@@ -40,37 +40,43 @@ The assistant gives supportive educational information, acknowledges uncertainty
 
 `firestore.rules` is now the source for user, child, document metadata, and child conversation access. It has not been deployed by this change. Before releasing the child-aware app, review any existing live rules for unrelated collections, then deploy these rules and the updated callable together. Until that release, use the local emulators for migration and chat checks.
 
-## Local PDF documents
+## Local PDF documents and deletion
 
-The Child Profile screen opens **Manage Documents** for the selected child. A versioned notice asks for consent before selecting a fictional test PDF. Only PDFs up to 10 MiB and 10 active document reservations per child are allowed. The app shows upload progress and allows cancellation, renaming, category changes, retries with a reselected file, and confirmed deletion. `uploaded` means bytes were stored and validated; the chatbot does not use them. PDF operations fail closed unless local emulator mode is enabled.
+**Development only.** The document feature requires Auth, Firestore, Functions, and Storage emulators under `demo-hands`. Use fictional PDF data. The chatbot uses questionnaire and chat data; it does not read PDFs or send PDF content to OpenAI. The chatbot model setting does not control PDF processing.
 
-The client stores bytes at `users/{uid}/children/{childId}/documents/{documentId}/original.pdf` in the private `demo-hands.appspot.com` emulator bucket. The backend creates metadata at the matching child path in Firestore. `reserveDocument` atomically increments a private quota counter, so simultaneous requests cannot exceed 10. It issues a new upload attempt ID, and the Storage rule allows only the authenticated owner to create an object for an existing child and that `uploading` attempt. It blocks client overwrite and delete. The backend checks the attempt ID, actual object size, `%PDF-` signature, and PDF structure with `pdf-lib`; corrupted and encrypted files fail with safe messages and their bytes are removed. Client edits to metadata are limited to display name and category. The app never stores a public download URL.
+The Child Profile screen opens **Manage Documents**. For each upload, select a PDF first, review the notice naming that PDF and child, check the initially unchecked acknowledgement, then choose **Upload this PDF**. **Cancel** makes no reservation or upload. The server publishes consent version 2 and `local-only` processing mode through `documentUploadPolicy`; unknown modes block upload. `reserveDocument` requires the matching version and mode and writes a server-timestamped `consentReceipt` on the document. A future external PDF processing feature must introduce a new notice and consent version before sending existing or new PDFs to a provider.
 
-The lifecycle is `uploading → validating → uploaded`, or `failed` after cancellation or validation failure. Retries reserve a released slot. `reconcileDocuments` marks hour-old interrupted uploads failed when the child screen is opened or another reservation begins. A Storage finalize trigger also validates completed uploads when a client disconnects, and removes late objects whose record is failed, deleting, or gone. Deletion marks metadata `deleting`, removes the object, then removes metadata and releases the slot. A missing object counts as removed; other failures leave `deleting` for retry. A concurrent finalizer cannot change a deleting record. Future vector or extracted-text cleanup belongs between object removal and metadata removal in `deleteDocument`; neither exists now.
+Each document owns a private PDF at `users/{uid}/children/{childId}/documents/{documentId}/original.pdf` in the `demo-hands.appspot.com` emulator bucket and Firestore metadata at the matching child document path. A server-only job at the sibling `documentDeletionJobs/{documentId}` coordinates cleanup. There are currently no extracted text, pages, chunks, embeddings, vector records, provider-hosted files, vector-store associations, summaries, or document-derived caches in the PDF flow. The deletion service recursively removes any Firestore document subcollections if they are present, including nested pages and chunks. `FutureDocumentCleanupAdapter` in `functions/src/documentCleanup.ts` is an extension point tested with a fake; it performs no provider cleanup today. A future implementation must resolve resource IDs from trusted server records, verify document ownership, and remove only document-owned resources. It must never remove a shared child-wide vector store when deleting one document.
 
-Use PowerShell in the repository root:
+The authenticated `deleteDocument` callable derives UID from callable auth, validates IDs, marks metadata `deleting`, releases its quota slot, and creates a private job in one Firestore transaction. It then removes the PDF and descendants, followed by user-facing metadata. The job records completed steps and uses a lease and bounded exponential retry delay for failures. A confirmed missing file is treated as removed; other failures remain pending. The UI shows **Deletion pending** and allows retry until cleanup is confirmed. A completed job keeps only a non-content tombstone for 30 days to block late workers. Storage finalizers check the job and upload attempt before publishing and remove late objects. The chatbot currently has no document sources or document evidence to invalidate. Existing chat messages that quote content remain unless separately removed. Emulator exports are separate local copies and are not erased by deletion in the running emulator.
+
+Retention defaults are centralized in `RETENTION` in `functions/src/documentCleanup.ts`: abandoned uploads after 24 hours without activity; failed records after 7 days; stalled validation or processing only after both 24 hours without activity and an expired worker lease; completed tombstones after 30 days. Active uploads send a server-validated heartbeat every five minutes. Valid uploaded PDFs remain until their owner deletes them. Pending jobs never expire because of age. The local cleanup command scans bounded pages, rechecks eligibility in a transaction, and invokes the same deletion service. Retention is enforced only when this worker runs, including on-demand reconciliation when the document screen opens or a reservation begins. Development overrides in the Functions environment are `HANDS_ABANDONED_UPLOAD_HOURS` (1–72), `HANDS_FAILED_DOCUMENT_DAYS` (1–30), `HANDS_DOCUMENT_WORKER_LEASE_MINUTES` (1–60), `HANDS_DOCUMENT_TOMBSTONE_DAYS` (8–90), and `HANDS_DOCUMENT_CLEANUP_BATCH_SIZE` (1–200); invalid values fail closed. The tombstone minimum exceeds the seven-day local event window. No scheduler or Firestore TTL is deployed. A later emulator or deployed scheduler can call the same service after separately reviewing retry/event lifetime and provider retention.
+
+From the repository root in Windows PowerShell, start the emulators:
 
 ```powershell
-npm --prefix functions run build
 npm run emulators
 ```
 
-That starts Auth, Firestore, Functions, and Storage under `demo-hands` on ports 9099, 8080, 5001, and 9199. To retain emulator data, stop with Ctrl+C and use these commands on first and later runs:
+In a second PowerShell window, inspect eligible records without mutation, then explicitly execute cleanup:
 
 ```powershell
-npm run emulators -- --export-on-exit=./.firebase-emulator-data
-npm run emulators -- --import=./.firebase-emulator-data --export-on-exit=./.firebase-emulator-data
+npm run cleanup:documents
+npm run cleanup:documents -- --execute
 ```
 
-In a second terminal, set `EXPO_PUBLIC_FIREBASE_EMULATORS=true` in the ignored `.env` and run:
+The command accepts only `--execute`, requires the configured local emulator ports and `demo-hands`, probes localhost, and refuses production project or emulator hosts. It summarizes counts without filenames or document content. To retain emulator state across restarts, use `npm run emulators -- --export-on-exit=./.firebase-emulator-data` initially and `npm run emulators -- --import=./.firebase-emulator-data --export-on-exit=./.firebase-emulator-data` subsequently. Exported copies need separate deletion if desired.
+
+For manual verification, set `EXPO_PUBLIC_FIREBASE_EMULATORS=true` in the ignored `.env`, restart Expo with `npx expo start`, sign in with a fictional account, create a fictional child, select a fictional PDF in **Manage Documents**, cancel the first consent review, then select it again and acknowledge. Confirm upload and deletion in the screen and emulator UI. Run the automated emulator checks with:
 
 ```powershell
-npx expo start
+npm run test:documents
+npm run test:rules
 ```
 
-For web and iOS Simulator, `EXPO_PUBLIC_FIREBASE_EMULATOR_HOST=localhost` works. Android Emulator uses `10.0.2.2`. A physical device needs the computer's reachable LAN IP and ports accessible on that network. Functions use the Storage emulator on the computer at `127.0.0.1:9199`, regardless of the client host. Do not put real child documents in the emulator. After starting both terminals, sign in, create a fictional child profile, open **Manage Documents**, acknowledge the notice, and upload a fictional PDF. Confirm the record reaches `uploaded`, rename it, change its category, and delete it.
+This workflow does not guarantee immediate deletion from backups or any future provider. No claim of legal compliance or provider retention is made.
 
-## One-time setup — run manually
+## One-time setup â€” run manually
 
 These steps require OpenAI and Firebase account access. Do not put an OpenAI key in Expo source, `.env`, `.env.example`, `app.json`, Firestore, or chat.
 
@@ -100,7 +106,7 @@ These steps require OpenAI and Firebase account access. Do not put an OpenAI key
 
 The server package is in `functions/`; its lockfile is included in this change. `firebase.json` builds TypeScript before deployment. `.firebaserc` selects the `hands-8adf2` Firebase project, so verify the selected project before using live Firebase commands. [Firebase callable functions](https://firebase.google.com/docs/functions/callable), [TypeScript setup](https://firebase.google.com/docs/functions/typescript), and [Secret Manager binding](https://firebase.google.com/docs/functions/config-env) are the relevant setup references.
 
-## Safe local emulator use — run manually
+## Safe local emulator use â€” run manually
 
 The app switches **Auth, Firestore, Functions, and Storage together** to local emulators when `EXPO_PUBLIC_FIREBASE_EMULATORS=true` in a local ignored `.env` file. In this mode, it uses Firebase project ID `demo-hands`, which has no live Firebase resources. From the repository root, start all four emulators with:
 
@@ -150,7 +156,7 @@ Restart the **Functions emulator** after each change to `functions/.env.local`. 
 
 Copy `.env.example` to `.env`, set `EXPO_PUBLIC_FIREBASE_EMULATORS=true`, and restart Expo. Web and iOS Simulator can use `localhost`. Android Emulator uses `10.0.2.2`; a physical device needs your computer's reachable LAN address and emulator ports exposed to that device. Use fictional questionnaire data in development. Emulator data is separate from production.
 
-## Rotate or revoke the development key — run manually
+## Rotate or revoke the development key â€” run manually
 
 Create a new key in the OpenAI project, run `firebase functions:secrets:set OPENAI_API_KEY` again, and redeploy `askHandsAssistant` so instances receive the new version. Then revoke the old key in the OpenAI dashboard. If an old real key was ever placed in an `EXPO_PUBLIC_*` variable or published bundle, revoke it immediately; removing the source does not invalidate previously distributed bundles. See [Firebase secret rotation](https://firebase.google.com/docs/functions/config-env) and the [OpenAI API dashboard](https://platform.openai.com/).
 

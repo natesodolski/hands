@@ -13,7 +13,8 @@
     "typecheck": "tsc --noEmit",
     "test": "tsc -p tests/tsconfig.json && node tests/run.cjs",
     "test:rules": "npx --cache .npm-cache --yes firebase-tools@latest emulators:exec --project demo-hands --only firestore,storage \"node tests/firestore.rules.test.cjs && node tests/storage.rules.test.cjs\"",
-    "test:documents": "npm --prefix functions run build && npx --cache .npm-cache --yes firebase-tools@latest emulators:exec --project demo-hands --only auth,firestore,functions,storage \"node tests/documents.integration.cjs\""
+    "test:documents": "npm --prefix functions run build && npx --cache .npm-cache --yes firebase-tools@latest emulators:exec --project demo-hands --only auth,firestore,functions,storage \"node tests/documents.integration.cjs\"",
+    "cleanup:documents": "npm --prefix functions run build && node functions/scripts/cleanup.cjs"
   },
   "dependencies": {
     "@expo/metro-runtime": "~5.0.5",

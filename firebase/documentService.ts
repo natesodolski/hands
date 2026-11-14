@@ -6,6 +6,7 @@ import { documentCallable } from './documentFunctions';
 import { db, firebaseApp, storage } from './firebaseConfig';
 import { type ChildDocumentMetadata, validChildId } from './childProfiles';
 import { useFirebaseEmulators } from './emulators';
+import { type UploadPolicy, validUploadPolicy } from './documentConsent';
 
 export const MAX_PDF_BYTES = 10 * 1024 * 1024;
 export type Category = ChildDocumentMetadata['category'];
@@ -41,6 +42,13 @@ export async function reconcile(childId: string) {
   await documentCallable<{ childId: string }, { ok: boolean }>('reconcileDocuments')({ childId });
 }
 
+export async function getUploadPolicy(childId: string): Promise<UploadPolicy> {
+  localUid();
+  const result = await documentCallable<{ childId: string }, unknown>('documentUploadPolicy')({ childId });
+  if (!validUploadPolicy(result.data)) throw new Error('Upload processing configuration is unavailable.');
+  return result.data;
+}
+
 export function validatePickedPdf(asset: DocumentPickerAsset) {
   if (!asset.name || !/\.pdf$/i.test(asset.name) || asset.size === undefined || asset.size < 1 || asset.size > MAX_PDF_BYTES ||
       (asset.mimeType && asset.mimeType !== 'application/pdf' && asset.mimeType !== 'application/octet-stream')) {
@@ -49,15 +57,19 @@ export function validatePickedPdf(asset: DocumentPickerAsset) {
 }
 
 export async function uploadDocument(childId: string, asset: DocumentPickerAsset, category: Category,
-  retryId: string | undefined, onProgress: (fraction: number) => void, onTask: (task: UploadTask) => void,
+  retryId: string | undefined, policy: UploadPolicy, acknowledged: boolean,
+  onProgress: (fraction: number) => void, onTask: (task: UploadTask) => void,
   isCancelled: () => boolean): Promise<void> {
+  if (!acknowledged || !validUploadPolicy(policy)) throw new Error('Acknowledge this PDF upload first.');
   validatePickedPdf(asset);
   const uid = localUid();
   const result = await documentCallable<object, { documentId: string; attemptId: string }>('reserveDocument')({
     childId, ...(retryId ? { documentId: retryId } : {}),
-    originalFilename: asset.name, sizeBytes: asset.size, category, consentVersion: 1,
+    originalFilename: asset.name, sizeBytes: asset.size, category,
+    consentVersion: policy.consentVersion, processingMode: policy.processingMode,
   });
   const documentId = result.data.documentId;
+  let heartbeat: ReturnType<typeof setInterval> | undefined;
   try {
     if (isCancelled()) throw new Error('cancelled');
     const bytes = asset.file || await (await fetch(asset.uri)).blob();
@@ -66,6 +78,11 @@ export async function uploadDocument(childId: string, asset: DocumentPickerAsset
       contentType: 'application/pdf', customMetadata: { attemptId: result.data.attemptId },
     });
     onTask(task);
+    heartbeat = setInterval(() => {
+      void documentCallable<object, { ok: boolean }>('heartbeatDocumentUpload')({
+        childId, documentId, attemptId: result.data.attemptId,
+      }).catch(() => { /* Reconciliation handles interrupted uploads. */ });
+    }, 5 * 60 * 1000);
     await new Promise<void>((resolve, reject) => task.on('state_changed',
       snapshot => onProgress(snapshot.bytesTransferred / snapshot.totalBytes), reject, resolve));
     if (isCancelled()) throw new Error('cancelled');
@@ -73,6 +90,8 @@ export async function uploadDocument(childId: string, asset: DocumentPickerAsset
   } catch (error) {
     try { await documentCallable<object, { ok: boolean }>('cancelDocument')({ childId, documentId }); } catch { /* Reconcile on next visit. */ }
     throw error;
+  } finally {
+    if (heartbeat) clearInterval(heartbeat);
   }
 }
 
@@ -87,7 +106,8 @@ export async function editDocument(childId: string, id: string, fields: { displa
   });
 }
 
-export async function deleteDocument(childId: string, documentId: string) {
+export async function deleteDocument(childId: string, documentId: string): Promise<'completed' | 'pending'> {
   localUid();
-  await documentCallable<object, { ok: boolean }>('deleteDocument')({ childId, documentId });
+  const result = await documentCallable<object, { status: 'completed' | 'pending' }>('deleteDocument')({ childId, documentId });
+  return result.data.status;
 }

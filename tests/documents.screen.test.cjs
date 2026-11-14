@@ -13,7 +13,7 @@ function loadScreen(services) {
   const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS,
     jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 } }).outputText;
   const mocks = {
-    'expo-document-picker': {},
+    'expo-document-picker': { getDocumentAsync: async () => services.picked || { canceled: true } },
     'firebase/auth': { getAuth: () => services.auth },
     'react-native': {
       ActivityIndicator: 'ActivityIndicator', Alert: { alert: () => {} }, Platform: { OS: 'web' },
@@ -21,10 +21,11 @@ function loadScreen(services) {
       StyleSheet: { create: value => value },
     },
     'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
-    '../components/AppButton': { __esModule: true, default: ({ label }) => React.createElement('Button', {}, label) },
+    '../components/AppButton': { __esModule: true, default: ({ label, onPress, disabled }) => React.createElement('Button', { onPress, disabled }, label) },
     '../components/SectionCard': { __esModule: true, default: ({ title, children }) => React.createElement('Card', {}, React.createElement('Text', {}, title), children) },
     '../firebase/ActiveChildContext': { useActiveChild: () => ({ state: services.state }) },
     '../firebase/firebaseConfig': { firebaseApp: {} },
+    '../firebase/documentConsent': { uploadNotice: (file, child) => `${file} will be uploaded for ${child}` },
     '../firebase/documentService': {
       listenDocuments: (childId, onItems) => {
         const entry = { childId, onItems, stopped: false };
@@ -32,6 +33,8 @@ function loadScreen(services) {
         return () => { entry.stopped = true; };
       },
       reconcile: async () => {},
+      getUploadPolicy: async () => ({ consentVersion: 2, processingMode: 'local-only', storage: 'Firebase development emulators' }),
+      uploadDocument: async () => { services.uploads = (services.uploads || 0) + 1; },
     },
     '../firebase/emulators': { useFirebaseEmulators: services.emulators ?? true },
     '../theme': {
@@ -89,5 +92,23 @@ test('emulator-disabled mode refuses document operations', async () => {
   await renderer.act(async () => { root = renderer.create(React.createElement(Screen)); });
   assert.match(shown(root), /Local document storage is disabled/);
   assert.equal(services.listeners.length, 0);
+  await renderer.act(async () => { root.unmount(); });
+});
+
+test('each selected PDF requires consent and cancel uploads no bytes', async () => {
+  const services = { auth: { currentUser: { uid: 'user-a' } }, listeners: [], uploads: 0,
+    picked: { canceled: false, assets: [{ name: 'fictional.pdf', size: 100, uri: 'file:///fictional.pdf', mimeType: 'application/pdf' }] },
+    state: { status: 'ready', child: { id: 'child-a', displayName: 'Child A' } } };
+  const Screen = loadScreen(services);
+  let root;
+  await renderer.act(async () => { root = renderer.create(React.createElement(Screen)); });
+  const button = label => root.root.findAllByType('Button').find(node => node.children.join(' ') === label);
+  await renderer.act(async () => { await button('Select PDF').props.onPress(); });
+  assert.match(shown(root), /fictional.pdf will be uploaded for Child A/);
+  assert.equal(button('Upload this PDF').props.disabled, true);
+  await renderer.act(async () => { button('Cancel').props.onPress(); });
+  assert.equal(services.uploads, 0);
+  await renderer.act(async () => { await button('Select PDF').props.onPress(); });
+  assert.equal(button('Upload this PDF').props.disabled, true);
   await renderer.act(async () => { root.unmount(); });
 });

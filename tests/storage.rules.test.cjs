@@ -46,4 +46,9 @@ test('only an uploaded record permits owner reads', async () => {
     await setDoc(doc(context.firestore(), 'users/user-a/children/child-1/documents/doc-1'), { status: 'uploaded', storagePath: objectPath });
   });
   await assertSucceeds(getBytes(ref(userA, objectPath)));
+  await env.withSecurityRulesDisabled(async context => {
+    await setDoc(doc(context.firestore(), 'users/user-a/children/child-1/documents/doc-1'),
+      { status: 'deleting', storagePath: objectPath });
+  });
+  await assertFails(getBytes(ref(userA, objectPath)));
 });

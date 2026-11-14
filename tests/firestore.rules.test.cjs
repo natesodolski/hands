@@ -54,6 +54,12 @@ test('client may edit only document name and category', async () => {
   await assertFails(updateDoc(document, { status: 'uploaded', sizeBytes: 123, updatedAt: serverTimestamp() }));
   await assertFails(updateDoc(document, { storagePath: 'other', updatedAt: serverTimestamp() }));
   await assertFails(deleteDoc(document));
+  const job = doc(userA, 'users', 'user-a', 'children', 'primary', 'documentDeletionJobs', 'server-made');
+  const chunk = doc(userA, 'users', 'user-a', 'children', 'primary', 'documents', 'server-made', 'pages', 'one');
+  await assertFails(setDoc(job, { status: 'completed' }));
+  await assertFails(getDoc(job));
+  await assertFails(setDoc(chunk, { text: 'fictional' }));
+  await assertFails(getDoc(chunk));
 });
 
 test('user A cannot read, list, create, update, or delete user B child or documents', async () => {

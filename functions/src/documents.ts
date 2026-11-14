@@ -5,11 +5,13 @@ import { onObjectFinalized } from 'firebase-functions/v2/storage';
 import { PDFDocument } from 'pdf-lib';
 import { randomUUID } from 'node:crypto';
 import { authenticatedUid, documentPath, exactData, requireChild, requireDocument, validId } from './authorization';
+import { requestDocumentDeletion, runDocumentCleanup, retentionEligible, RETENTION } from './documentCleanup';
 
 const BUCKET = 'demo-hands.appspot.com';
 const MAX_BYTES = 10 * 1024 * 1024;
 const CATEGORIES = new Set(['IEP', 'evaluation', 'therapy', 'medical', 'other']);
-const STALE_MS = 60 * 60 * 1000;
+export const DOCUMENT_CONSENT_VERSION = 2;
+export const DOCUMENT_PROCESSING_MODE = 'local-only';
 
 function localOnly() {
   const host = process.env.FIREBASE_STORAGE_EMULATOR_HOST;
@@ -88,7 +90,8 @@ async function fail(uid: string, childId: string, id: string, code: string, mess
     const [snap, count] = await Promise.all([tx.get(record), tx.get(quota)]);
     if (!snap.exists || !['uploading', 'validating'].includes(snap.get('status')) || snap.get('attemptId') !== attempt ||
         snap.get('storagePath') !== documentPath(uid, childId, id)) return false;
-    tx.update(record, { status: 'failed', slotHeld: false, errorCode: code, errorMessage: message, updatedAt: FieldValue.serverTimestamp() });
+    tx.update(record, { status: 'failed', slotHeld: false, workerLeaseUntil: FieldValue.delete(),
+      errorCode: code, errorMessage: message, updatedAt: FieldValue.serverTimestamp() });
     tx.set(quota, { count: Math.max(0, (count.get('count') || 0) - 1) }, { merge: true });
     return true;
   });
@@ -97,15 +100,14 @@ async function fail(uid: string, childId: string, id: string, code: string, mess
 
 async function stale(uid: string, childId: string) {
   const documents = refs(uid, childId).child.collection('documents');
-  const list = await documents.where('status', 'in', ['uploading', 'validating']).get();
+  const list = await documents.where('status', 'in', ['uploading', 'validating', 'failed'])
+    .limit(RETENTION.batchSize).get();
   for (const snap of list.docs) {
-    const updated = snap.get('updatedAt') as Timestamp | undefined;
-    if (updated && Date.now() - updated.toMillis() > STALE_MS) {
-      await fail(uid, childId, snap.id, 'interrupted', 'Upload interrupted. Reselect the PDF to retry.', undefined, snap.get('attemptId'));
-    }
+    if (!retentionEligible(snap.data(), Date.now())) continue;
+    const identity = { uid, childId, documentId: snap.id };
+    if (await requestDocumentDeletion(getFirestore(), identity, 'retention') === 'pending')
+      await runDocumentCleanup(getFirestore(), getStorage().bucket(BUCKET), identity);
   }
-  const failed = await documents.where('status', '==', 'failed').get();
-  for (const snap of failed.docs) await cleanupFailedObject(uid, childId, snap.id, snap.get('attemptId'));
 }
 
 export const reconcileDocuments = onCall({ region: 'us-central1' }, async request => {
@@ -115,9 +117,16 @@ export const reconcileDocuments = onCall({ region: 'us-central1' }, async reques
   return { ok: true };
 });
 
+export const documentUploadPolicy = onCall({ region: 'us-central1' }, async request => {
+  const { uid, childId } = identity(request.auth?.uid, request.data, []);
+  await owns(uid, childId);
+  return { consentVersion: DOCUMENT_CONSENT_VERSION, processingMode: DOCUMENT_PROCESSING_MODE,
+    storage: 'Firebase development emulators' };
+});
+
 export const reserveDocument = onCall({ region: 'us-central1' }, async request => {
   const { uid, childId, data } = identity(request.auth?.uid, request.data,
-    ['originalFilename', 'sizeBytes', 'category', 'consentVersion'], ['documentId']);
+    ['originalFilename', 'sizeBytes', 'category', 'consentVersion', 'processingMode'], ['documentId']);
   const originalFilename = data.originalFilename;
   const sizeBytes = data.sizeBytes;
   const category = data.category;
@@ -125,7 +134,8 @@ export const reserveDocument = onCall({ region: 'us-central1' }, async request =
       originalFilename.trim().length > 200 || !originalFilename.trim().slice(0, -4).trim() ||
       /^https?:/i.test(originalFilename.trim()) ||
       typeof sizeBytes !== 'number' || !Number.isInteger(sizeBytes) || sizeBytes < 1 || sizeBytes > MAX_BYTES ||
-      typeof category !== 'string' || !CATEGORIES.has(category) || data.consentVersion !== 1) {
+      typeof category !== 'string' || !CATEGORIES.has(category) || data.consentVersion !== DOCUMENT_CONSENT_VERSION ||
+      data.processingMode !== DOCUMENT_PROCESSING_MODE) {
     throw new HttpsError('invalid-argument', 'Select a PDF up to 10 MiB and acknowledge the upload notice.');
   }
   await owns(uid, childId);
@@ -149,7 +159,9 @@ export const reserveDocument = onCall({ region: 'us-central1' }, async request =
     const fields = {
       originalFilename: originalFilename.trim(), displayName: originalFilename.trim().replace(/\.pdf$/i, '').slice(0, 120),
       category, sizeBytes, contentType: 'application/pdf', storagePath: documentPath(uid, childId, record.id),
-      status: 'uploading', slotHeld: true, attemptId, consentVersion: 1, updatedAt: FieldValue.serverTimestamp(),
+      status: 'uploading', slotHeld: true, attemptId,
+      consentReceipt: { version: DOCUMENT_CONSENT_VERSION, processingMode: DOCUMENT_PROCESSING_MODE,
+        acknowledgedAt: FieldValue.serverTimestamp() }, updatedAt: FieldValue.serverTimestamp(),
     };
     if (retryId) tx.update(record, { ...fields, errorCode: FieldValue.delete(), errorMessage: FieldValue.delete() });
     else tx.create(record, { ...fields, createdAt: FieldValue.serverTimestamp() });
@@ -158,19 +170,41 @@ export const reserveDocument = onCall({ region: 'us-central1' }, async request =
   return { documentId: record.id, attemptId };
 });
 
+export const heartbeatDocumentUpload = onCall({ region: 'us-central1' }, async request => {
+  const { uid, childId, data } = identity(request.auth?.uid, request.data, ['documentId', 'attemptId']);
+  const id = documentId(data);
+  if (typeof data.attemptId !== 'string' || !/^[0-9a-f-]{36}$/.test(data.attemptId))
+    throw new HttpsError('invalid-argument', 'Invalid upload.');
+  await owns(uid, childId);
+  const record = refs(uid, childId, id).record;
+  await getFirestore().runTransaction(async tx => {
+    const snap = await tx.get(record);
+    if (!snap.exists || snap.get('status') !== 'uploading' || snap.get('attemptId') !== data.attemptId ||
+        snap.get('storagePath') !== documentPath(uid, childId, id))
+      throw new HttpsError('not-found', 'Resource unavailable.');
+    tx.update(record, { updatedAt: FieldValue.serverTimestamp() });
+  });
+  return { ok: true };
+});
+
 async function finalize(uid: string, childId: string, id: string, eventAttempt?: string, eventGeneration?: string | number) {
   const { child, record } = refs(uid, childId, id);
+  const job = child.collection('documentDeletionJobs').doc(id);
   const start = await getFirestore().runTransaction(async tx => {
-    const [childSnap, snap] = await Promise.all([tx.get(child), tx.get(record)]);
-    if (!childSnap.exists || !snap.exists || snap.get('storagePath') !== documentPath(uid, childId, id) ||
+    const [childSnap, snap, deletion] = await Promise.all([tx.get(child), tx.get(record), tx.get(job)]);
+    if (!childSnap.exists || deletion.exists || !snap.exists || snap.get('storagePath') !== documentPath(uid, childId, id) ||
         snap.get('status') === 'deleting' || snap.get('status') === 'failed') return { kind: 'cleanup' as const };
     if (snap.get('status') === 'uploaded') return { kind: 'done' as const };
     if (eventAttempt !== undefined && eventAttempt !== snap.get('attemptId')) return { kind: 'cleanup' as const };
-    if (snap.get('status') === 'uploading') tx.update(record, { status: 'validating', updatedAt: FieldValue.serverTimestamp() });
+    if (snap.get('status') === 'uploading') tx.update(record, { status: 'validating',
+      workerLeaseUntil: Timestamp.fromMillis(Date.now() + RETENTION.workerLeaseMs), updatedAt: FieldValue.serverTimestamp() });
     return { kind: 'validate' as const, attemptId: snap.get('attemptId') as string };
   });
   if (start.kind === 'cleanup') {
     await deleteGeneration(uid, childId, id, eventGeneration);
+    // A delayed finalize can race the first storage pass. A tombstone keeps
+    // canonical compensating deletion safe because the ID cannot be reused.
+    if ((await job.get()).exists) await file(uid, childId, id).delete({ ignoreNotFound: true });
     return;
   }
   if (start.kind === 'done') return;
@@ -199,10 +233,11 @@ async function finalize(uid: string, childId: string, id: string, eventAttempt?:
       await fail(uid, childId, id, 'invalid-pdf', 'The PDF is corrupted or encrypted. Choose another file.', metadata.generation, start.attemptId); return;
     }
     await getFirestore().runTransaction(async tx => {
-      const snap = await tx.get(record);
-      if (snap.exists && snap.get('status') === 'validating' && snap.get('attemptId') === start.attemptId &&
+      const [snap, deletion] = await Promise.all([tx.get(record), tx.get(job)]);
+      if (!deletion.exists && snap.exists && snap.get('status') === 'validating' && snap.get('attemptId') === start.attemptId &&
           snap.get('storagePath') === documentPath(uid, childId, id)) {
-        tx.update(record, { status: 'uploaded', sizeBytes: size, contentType: metadata.contentType, updatedAt: FieldValue.serverTimestamp() });
+        tx.update(record, { status: 'uploaded', sizeBytes: size, contentType: metadata.contentType,
+          workerLeaseUntil: FieldValue.delete(), updatedAt: FieldValue.serverTimestamp() });
       }
     });
   } catch (error) {
@@ -241,24 +276,9 @@ export const deleteDocument = onCall({ region: 'us-central1' }, async request =>
   const { uid, childId, data } = identity(request.auth?.uid, request.data, ['documentId']);
   await owns(uid, childId);
   const id = documentId(data);
-  const { record, quota } = refs(uid, childId, id);
-  const existing = await record.get();
-  if (!existing.exists) return { ok: true };
-  if (existing.get('storagePath') !== documentPath(uid, childId, id)) throw new HttpsError('not-found', 'Resource unavailable.');
-  await getFirestore().runTransaction(async tx => {
-    const snap = await tx.get(record);
-    if (snap.exists && snap.get('status') !== 'deleting') tx.update(record, { status: 'deleting', updatedAt: FieldValue.serverTimestamp() });
-  });
-  try { await file(uid, childId, id).delete({ ignoreNotFound: true }); }
-  catch {
-    await record.update({ errorCode: 'delete-failed', errorMessage: 'Deletion could not finish. Retry.', updatedAt: FieldValue.serverTimestamp() });
-    throw new HttpsError('unavailable', 'Deletion could not finish. Retry.');
-  }
-  await getFirestore().runTransaction(async tx => {
-    const [snap, count] = await Promise.all([tx.get(record), tx.get(quota)]);
-    if (!snap.exists || snap.get('status') !== 'deleting') return;
-    tx.delete(record);
-    if (snap.get('slotHeld') === true) tx.set(quota, { count: Math.max(0, (count.get('count') || 0) - 1) }, { merge: true });
-  });
-  return { ok: true };
+  const deletionIdentity = { uid, childId, documentId: id };
+  const requested = await requestDocumentDeletion(getFirestore(), deletionIdentity, 'owner');
+  if (requested === 'missing') return { status: 'completed' };
+  const result = await runDocumentCleanup(getFirestore(), getStorage().bucket(BUCKET), deletionIdentity, [], true);
+  return { status: result.status };
 });
