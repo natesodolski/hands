@@ -7,13 +7,14 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node test/chat.test.cjs && node test/documentCleanup.test.cjs"
+    "test": "npm run build && node test/chat.test.cjs && node test/documentCleanup.test.cjs && node test/documentText.test.cjs"
   },
   "dependencies": {
     "firebase-admin": "^13.0.0",
     "firebase-functions": "^6.0.0",
     "openai": "^6.0.0",
-    "pdf-lib": "^1.17.1"
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "6.5.438"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

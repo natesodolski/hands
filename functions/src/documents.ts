@@ -6,17 +6,18 @@ import { PDFDocument } from 'pdf-lib';
 import { randomUUID } from 'node:crypto';
 import { authenticatedUid, documentPath, exactData, requireChild, requireDocument, validId } from './authorization';
 import { requestDocumentDeletion, runDocumentCleanup, retentionEligible, RETENTION } from './documentCleanup';
+import { extractPdfChunks } from './documentText';
 
 const BUCKET = 'demo-hands.appspot.com';
 const MAX_BYTES = 10 * 1024 * 1024;
 const CATEGORIES = new Set(['IEP', 'evaluation', 'therapy', 'medical', 'other']);
-export const DOCUMENT_CONSENT_VERSION = 2;
+export const DOCUMENT_CONSENT_VERSION = 3;
 export const DOCUMENT_PROCESSING_MODE = 'local-only';
 
 function localOnly() {
   const host = process.env.FIREBASE_STORAGE_EMULATOR_HOST;
   if (process.env.FUNCTIONS_EMULATOR !== 'true' ||
-      !['127.0.0.1:9199', 'localhost:9199'].includes(host || '') ||
+      !['127.0.0.1:9199', 'localhost:9199', '127.0.0.1:19199', 'localhost:19199'].includes(host || '') ||
       (process.env.GCLOUD_PROJECT || process.env.GCP_PROJECT) !== 'demo-hands') {
     throw new HttpsError('failed-precondition', 'Local document storage is unavailable.');
   }
@@ -83,12 +84,12 @@ async function fail(uid: string, childId: string, id: string, code: string, mess
   const { record, quota } = refs(uid, childId, id);
   const existing = await record.get();
   if (!existing.exists || existing.get('storagePath') !== documentPath(uid, childId, id) ||
-      !['uploading', 'validating'].includes(existing.get('status'))) return;
+      !['uploading', 'validating', 'processing'].includes(existing.get('status'))) return;
   const attempt = expectedAttempt ?? existing.get('attemptId');
   const targetGeneration = generation ?? await currentGeneration(uid, childId, id);
   const changed = await getFirestore().runTransaction(async tx => {
     const [snap, count] = await Promise.all([tx.get(record), tx.get(quota)]);
-    if (!snap.exists || !['uploading', 'validating'].includes(snap.get('status')) || snap.get('attemptId') !== attempt ||
+    if (!snap.exists || !['uploading', 'validating', 'processing'].includes(snap.get('status')) || snap.get('attemptId') !== attempt ||
         snap.get('storagePath') !== documentPath(uid, childId, id)) return false;
     tx.update(record, { status: 'failed', slotHeld: false, workerLeaseUntil: FieldValue.delete(),
       errorCode: code, errorMessage: message, updatedAt: FieldValue.serverTimestamp() });
@@ -100,7 +101,7 @@ async function fail(uid: string, childId: string, id: string, code: string, mess
 
 async function stale(uid: string, childId: string) {
   const documents = refs(uid, childId).child.collection('documents');
-  const list = await documents.where('status', 'in', ['uploading', 'validating', 'failed'])
+  const list = await documents.where('status', 'in', ['uploading', 'validating', 'processing', 'failed'])
     .limit(RETENTION.batchSize).get();
   for (const snap of list.docs) {
     if (!retentionEligible(snap.data(), Date.now())) continue;
@@ -190,13 +191,18 @@ export const heartbeatDocumentUpload = onCall({ region: 'us-central1' }, async r
 async function finalize(uid: string, childId: string, id: string, eventAttempt?: string, eventGeneration?: string | number) {
   const { child, record } = refs(uid, childId, id);
   const job = child.collection('documentDeletionJobs').doc(id);
+  const workerToken = randomUUID();
   const start = await getFirestore().runTransaction(async tx => {
     const [childSnap, snap, deletion] = await Promise.all([tx.get(child), tx.get(record), tx.get(job)]);
     if (!childSnap.exists || deletion.exists || !snap.exists || snap.get('storagePath') !== documentPath(uid, childId, id) ||
         snap.get('status') === 'deleting' || snap.get('status') === 'failed') return { kind: 'cleanup' as const };
-    if (snap.get('status') === 'uploaded') return { kind: 'done' as const };
     if (eventAttempt !== undefined && eventAttempt !== snap.get('attemptId')) return { kind: 'cleanup' as const };
-    if (snap.get('status') === 'uploading') tx.update(record, { status: 'validating',
+    if (['ready', 'needs-ocr'].includes(snap.get('status'))) return { kind: 'done' as const };
+    if (['validating', 'processing'].includes(snap.get('status')) &&
+        snap.get('workerLeaseUntil')?.toMillis() > Date.now()) return { kind: 'done' as const };
+    if (snap.get('consentReceipt.version') !== DOCUMENT_CONSENT_VERSION ||
+        snap.get('consentReceipt.processingMode') !== DOCUMENT_PROCESSING_MODE) return { kind: 'done' as const };
+    tx.update(record, { status: 'validating', workerToken,
       workerLeaseUntil: Timestamp.fromMillis(Date.now() + RETENTION.workerLeaseMs), updatedAt: FieldValue.serverTimestamp() });
     return { kind: 'validate' as const, attemptId: snap.get('attemptId') as string };
   });
@@ -232,17 +238,30 @@ async function finalize(uid: string, childId: string, id: string, eventAttempt?:
     } catch {
       await fail(uid, childId, id, 'invalid-pdf', 'The PDF is corrupted or encrypted. Choose another file.', metadata.generation, start.attemptId); return;
     }
+    const processing = await getFirestore().runTransaction(async tx => {
+      const [snap, deletion] = await Promise.all([tx.get(record), tx.get(job)]);
+      if (deletion.exists || !snap.exists || snap.get('workerToken') !== workerToken || snap.get('status') !== 'validating') return false;
+      tx.update(record, { status: 'processing', updatedAt: FieldValue.serverTimestamp() });
+      return true;
+    });
+    if (!processing) return;
+    const { pageCount, chunks } = await extractPdfChunks(bytes);
+    // Publish the entire bounded index and ready status in one transaction.
+    // A deletion or retry changes the parent and prevents late worker writes.
     await getFirestore().runTransaction(async tx => {
       const [snap, deletion] = await Promise.all([tx.get(record), tx.get(job)]);
-      if (!deletion.exists && snap.exists && snap.get('status') === 'validating' && snap.get('attemptId') === start.attemptId &&
+      if (!deletion.exists && snap.exists && snap.get('status') === 'processing' && snap.get('workerToken') === workerToken && snap.get('attemptId') === start.attemptId &&
           snap.get('storagePath') === documentPath(uid, childId, id)) {
-        tx.update(record, { status: 'uploaded', sizeBytes: size, contentType: metadata.contentType,
+        chunks.forEach((chunk, index) => tx.set(record.collection('chunks').doc(`chunk-${index + 1}`),
+          { ...chunk, attemptId: start.attemptId }));
+        tx.update(record, { status: chunks.length ? 'ready' : 'needs-ocr', pageCount, chunkCount: chunks.length,
+          sizeBytes: size, contentType: metadata.contentType, workerToken: FieldValue.delete(),
           workerLeaseUntil: FieldValue.delete(), updatedAt: FieldValue.serverTimestamp() });
       }
     });
   } catch (error) {
     if ((error as { code?: number }).code === 404) return; // The client can still be uploading.
-    await fail(uid, childId, id, 'validation-error', 'PDF validation could not finish. Reselect the file to retry.', undefined, start.attemptId);
+    await fail(uid, childId, id, 'processing-error', 'PDF processing could not finish (limit: 200 pages / 400 chunks). Reselect the file to retry.', undefined, start.attemptId);
   }
 }
 

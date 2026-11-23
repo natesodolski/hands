@@ -1,6 +1,7 @@
 import OpenAI from 'openai';
 import type { ResponseCreateParamsNonStreaming } from 'openai/resources/responses/responses';
 import { AssistantError, INSTRUCTIONS, SAFE_FAILURE } from './chat';
+import { passageReply, type RetrievedPassage } from './documentText';
 
 export type AIMode = 'live' | 'mock';
 export type AIModel = 'gpt-6-luna' | 'gpt-4o';
@@ -47,14 +48,17 @@ type GeneratorOptions = {
   createClient?(apiKey: string): OpenAI;
 };
 
-export async function generateAssistantResponse(prompt: string, options: GeneratorOptions): Promise<unknown> {
+export async function generateAssistantResponse(prompt: string, options: GeneratorOptions, passage?: RetrievedPassage | null): Promise<unknown> {
   const config = readAIConfig(options.environment);
   if (config.mode === 'mock') {
     if (!isFunctionsEmulator(options.environment)) {
       throw new AssistantError('internal', SAFE_FAILURE, 'mock_outside_emulator');
     }
-    return { status: 'completed', outputText: DEVELOPMENT_MOCK_REPLY };
+    return { status: 'completed', outputText: passage === undefined ? DEVELOPMENT_MOCK_REPLY : passageReply(passage) };
   }
+
+  // Current PDF consent covers local retrieval only. Never send it to a provider.
+  if (passage !== undefined) throw new AssistantError('internal', SAFE_FAILURE, 'local_documents_require_mock');
 
   const secret = options.apiKey();
   if (!secret) throw new AssistantError('internal', 'The assistant is unavailable. Please retry later.', 'missing_secret');

@@ -15,7 +15,7 @@ service firebase.storage {
         return firestore.exists(/databases/(default)/documents/users/$(uid)/children/$(childId)/documents/$(documentId));
       }
       allow get: if bucket == 'demo-hands.appspot.com' && owner() && childExists() && recordExists()
-        && record().data.status == 'uploaded';
+        && record().data.status in ['uploaded', 'ready', 'needs-ocr'];
       allow list, delete, update: if false;
       allow create: if bucket == 'demo-hands.appspot.com' && owner() && childExists() && recordExists()
         && resource == null

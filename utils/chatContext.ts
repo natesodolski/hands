@@ -4,6 +4,7 @@ export type ChatMessage = {
   text: string;
   createdAt: number;
   kind?: 'chat' | 'notice';
+  searchDocuments?: boolean;
 };
 
 export const MAX_MESSAGE_CHARACTERS = 4000;

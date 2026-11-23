@@ -10,8 +10,9 @@ const { RETENTION, retentionEligible, requestDocumentDeletion, runDocumentCleanu
 function configuration(argv, env, firebase) {
   if (argv.some(arg => arg !== '--execute')) throw new Error('Only --execute is supported. Omit it for dry-run.');
   const ports = firebase.emulators || {};
-  if (ports.firestore?.port !== 8080 || ports.storage?.port !== 9199 ||
-      ports.auth?.port !== 9099 || ports.functions?.port !== 5001) throw new Error('Required emulator ports are not configured.');
+  const expected = env.HANDS_EMULATOR_TESTS === 'true' ? [18080, 19199, 19099, 15001] : [8080, 9199, 9099, 5001];
+  if (ports.firestore?.port !== expected[0] || ports.storage?.port !== expected[1] ||
+      ports.auth?.port !== expected[2] || ports.functions?.port !== expected[3]) throw new Error('Required emulator ports are not configured.');
   for (const key of ['GCLOUD_PROJECT', 'GCP_PROJECT', 'GOOGLE_CLOUD_PROJECT']) {
     if (env[key] && env[key] !== 'demo-hands') throw new Error('Refusing a non-demo project.');
   }
@@ -22,7 +23,7 @@ function configuration(argv, env, firebase) {
         (config.storageBucket && config.storageBucket !== 'demo-hands.appspot.com'))
       throw new Error('Refusing production configuration.');
   }
-  for (const [key, expected] of [['FIRESTORE_EMULATOR_HOST', 8080], ['FIREBASE_STORAGE_EMULATOR_HOST', 9199]]) {
+  for (const [key, expected] of [['FIRESTORE_EMULATOR_HOST', ports.firestore.port], ['FIREBASE_STORAGE_EMULATOR_HOST', ports.storage.port]]) {
     if (env[key] && ![`127.0.0.1:${expected}`, `localhost:${expected}`].includes(env[key]))
       throw new Error(`Refusing non-local ${key}.`);
   }
@@ -35,12 +36,13 @@ async function probe(port) {
 }
 
 async function main() {
-  const firebase = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../firebase.json'), 'utf8'));
+  const configFile = process.env.HANDS_EMULATOR_TESTS === 'true' ? '../../firebase.test.json' : '../../firebase.json';
+  const firebase = JSON.parse(fs.readFileSync(path.resolve(__dirname, configFile), 'utf8'));
   const execute = configuration(process.argv.slice(2), process.env, firebase);
-  await Promise.all([probe(8080), probe(9199)]);
+  await Promise.all([probe(firebase.emulators.firestore.port), probe(firebase.emulators.storage.port)]);
   process.env.GCLOUD_PROJECT = 'demo-hands';
-  process.env.FIRESTORE_EMULATOR_HOST = '127.0.0.1:8080';
-  process.env.FIREBASE_STORAGE_EMULATOR_HOST = '127.0.0.1:9199';
+  process.env.FIRESTORE_EMULATOR_HOST = `127.0.0.1:${firebase.emulators.firestore.port}`;
+  process.env.FIREBASE_STORAGE_EMULATOR_HOST = `127.0.0.1:${firebase.emulators.storage.port}`;
   const app = initializeApp({ projectId: 'demo-hands', storageBucket: 'demo-hands.appspot.com' });
   const db = getFirestore(app);
   const bucket = getStorage(app).bucket('demo-hands.appspot.com');

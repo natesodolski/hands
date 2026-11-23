@@ -14,6 +14,7 @@ export default function ChatbotScreen() {
   const [savedMessages, setSavedMessages] = useState<ChatMessage[]>([]);
   const [pendingMessages, setPendingMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
+  const [searchDocuments, setSearchDocuments] = useState(false);
   const [historyReady, setHistoryReady] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -47,6 +48,7 @@ export default function ChatbotScreen() {
       setFailedTurn(null);
       setPendingMessages([]);
       setInput('');
+      setSearchDocuments(false);
     }
     if (!uid) {
       setLoadError('Please sign in again to use the assistant.');
@@ -171,7 +173,7 @@ export default function ChatbotScreen() {
     const collectionRef = messagesRef(childId);
     const messageId = doc(collectionRef).id;
     const turn: ChatTurn = {
-      user: { id: messageId, sender: 'user', text, createdAt: Date.now(), kind: 'chat' },
+      user: { id: messageId, sender: 'user', text, createdAt: Date.now(), kind: 'chat', ...(searchDocuments ? { searchDocuments: true } : {}) },
       assistantId: `reply_${messageId}`,
     };
     setInput('');
@@ -246,6 +248,9 @@ export default function ChatbotScreen() {
         <View style={styles.composerArea}>
           <View style={styles.composerInner}>
             <Text style={styles.composerLabel}>Your message</Text>
+            <TouchableOpacity accessibilityRole="checkbox" accessibilityLabel="Search documents" accessibilityState={{ checked: searchDocuments, disabled: !canSend }} disabled={!canSend} onPress={() => setSearchDocuments(value => !value)} style={styles.retryButton}>
+              <Text style={styles.retryText}>{searchDocuments ? '☑' : '☐'} Search documents</Text>
+            </TouchableOpacity>
             <View style={styles.inputContainer}>
               <TextInput
                 ref={composer}

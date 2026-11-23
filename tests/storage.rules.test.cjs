@@ -40,12 +40,14 @@ test('owner can upload a reserved PDF only once; other accounts cannot access it
   await assertFails(deleteObject(ref(userA, objectPath)));
 });
 
-test('only an uploaded record permits owner reads', async () => {
+test('only a validated record permits owner reads, including ready and Needs OCR', async () => {
   await assertFails(getBytes(ref(userA, objectPath)));
-  await env.withSecurityRulesDisabled(async context => {
-    await setDoc(doc(context.firestore(), 'users/user-a/children/child-1/documents/doc-1'), { status: 'uploaded', storagePath: objectPath });
-  });
-  await assertSucceeds(getBytes(ref(userA, objectPath)));
+  for (const status of ['uploaded', 'ready', 'needs-ocr']) {
+    await env.withSecurityRulesDisabled(async context => {
+      await setDoc(doc(context.firestore(), 'users/user-a/children/child-1/documents/doc-1'), { status, storagePath: objectPath });
+    });
+    await assertSucceeds(getBytes(ref(userA, objectPath)));
+  }
   await env.withSecurityRulesDisabled(async context => {
     await setDoc(doc(context.firestore(), 'users/user-a/children/child-1/documents/doc-1'),
       { status: 'deleting', storagePath: objectPath });

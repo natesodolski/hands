@@ -56,7 +56,7 @@ export default function HomeScreen() {
               {profileStatus === 'saved' && <View style={styles.statusBadge}><Text style={styles.statusBadgeText}>Saved to your account</Text></View>}
               {profileStatus === 'empty' && <Text style={styles.cardText}>{useFirebaseEmulators ? 'You have not added a child profile yet. Start with the questionnaire or a PDF.' : 'You have not added a child profile yet. Start with the questionnaire.'}</Text>}
               {profileStatus === 'legacy' && <View style={styles.errorBox}><Text style={styles.cardText}>Your saved answers are available to review. We could not prepare them for the Assistant yet.</Text><AppButton label="Retry status" variant="text" onPress={() => void refresh()} /></View>}
-              {profileStatus === 'saved' && <Text style={styles.cardText}>{pdfOnly ? 'Your profile was started with a PDF. Add questionnaire answers if you want the Assistant to use child details; it cannot read uploaded PDFs.' : 'Review or update the information you have shared. You can change it at any time.'}</Text>}
+              {profileStatus === 'saved' && <Text style={styles.cardText}>{pdfOnly ? 'Your profile was started with a PDF. Search ready documents in the Assistant, or add questionnaire answers.' : 'Review or update the information you have shared. You can change it at any time.'}</Text>}
               {profileStatus === 'error' && (
                 <View style={styles.errorBox}>
                   <Text accessibilityRole="alert" style={styles.error}>We could not check your profile. Check your connection and try again.</Text>
@@ -67,7 +67,7 @@ export default function HomeScreen() {
             </SectionCard>
 
             <SectionCard title="Hands Assistant" style={styles.featureCard}>
-              <Text style={styles.cardText}>{pdfOnly ? 'Ask a general question. Uploaded PDFs are not used by the Assistant.' : profileStatus === 'saved' ? 'Ask a question or explore a practical idea about your child.' : 'Start your child profile before asking the Assistant.'}</Text>
+              <Text style={styles.cardText}>{pdfOnly ? 'Ask a question and select Search documents to find supporting passages.' : profileStatus === 'saved' ? 'Ask a question or explore a practical idea about your child.' : 'Start your child profile before asking the Assistant.'}</Text>
               <AppButton label={profileStatus === 'saved' ? 'Open Assistant' : 'Review Child Profile'} variant="secondary" onPress={profileStatus === 'saved' ? () => navigation.navigate('Assistant') : openChildProfile} style={styles.cardAction} />
             </SectionCard>
           </View>

@@ -172,12 +172,17 @@ test('switching active children clears the previous child conversation and scope
     services.fireMessages([{ id: 'old', sender: 'user', childId: 'primary', text: 'FIRST CHILD HISTORY', createdAt: 1, kind: 'chat' }]);
   });
   assert.deepEqual(root.root.findByType('FlatList').props.data.map(item => item.text), ['FIRST CHILD HISTORY']);
+  await renderer.act(async () => { root.root.findByProps({ accessibilityLabel: 'Search documents' }).props.onPress(); });
+  assert.equal(root.root.findByProps({ accessibilityLabel: 'Search documents' }).props.accessibilityState.checked, true);
   services.childState = { status: 'ready', child: { id: 'second', questionnaire: { childAge: '9' } } };
   await renderer.act(async () => { root.update(React.createElement(ChatScreen)); });
   assert.deepEqual(root.root.findByType('FlatList').props.data, []);
+  assert.equal(root.root.findByProps({ accessibilityLabel: 'Search documents' }).props.accessibilityState.checked, false);
+  await renderer.act(async () => { root.root.findByProps({ accessibilityLabel: 'Search documents' }).props.onPress(); });
   await renderer.act(async () => { input(root).props.onChangeText('Question for second child'); });
   await renderer.act(async () => { sendButton(root).props.onPress(); });
   assert.ok(services.saved.length >= 1);
   assert.ok(services.saved.every(item => item.childId === 'second'));
+  assert.ok(services.saved.every(item => item.searchDocuments === true));
   await renderer.act(async () => { root.unmount(); });
 });

@@ -14,7 +14,7 @@ instance._compile(compiled, file);
 const { validUploadPolicy, uploadNotice } = instance.exports;
 
 test('upload notice describes only the actual local PDF processing mode', () => {
-  const policy = { consentVersion: 2, processingMode: 'local-only', storage: 'Firebase development emulators' };
+  const policy = { consentVersion: 3, processingMode: 'local-only', storage: 'Firebase development emulators' };
   const notice = uploadNotice('fictional.pdf', 'Child A', policy);
   assert.match(notice, /fictional\.pdf will be uploaded for Child A/);
   assert.match(notice, /Firebase development emulators/);
@@ -26,7 +26,7 @@ test('upload notice describes only the actual local PDF processing mode', () => 
 });
 
 test('unknown or future external processing requires a new consent policy', () => {
-  assert.equal(validUploadPolicy({ consentVersion: 2, processingMode: 'external-ai', storage: 'Firebase development emulators' }), false);
-  assert.throws(() => uploadNotice('fictional.pdf', 'Child A', { consentVersion: 2,
+  assert.equal(validUploadPolicy({ consentVersion: 3, processingMode: 'external-ai', storage: 'Firebase development emulators' }), false);
+  assert.throws(() => uploadNotice('fictional.pdf', 'Child A', { consentVersion: 3,
     processingMode: 'external-ai', storage: 'Firebase development emulators' }));
 });

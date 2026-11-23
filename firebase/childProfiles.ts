@@ -21,7 +21,7 @@ export type ChildDocumentMetadata = {
   contentType: string;
   sizeBytes: number;
   storagePath: string;
-  status: 'uploading' | 'validating' | 'uploaded' | 'failed' | 'deleting';
+  status: 'uploading' | 'validating' | 'processing' | 'ready' | 'needs-ocr' | 'uploaded' | 'failed' | 'deleting';
   slotHeld: boolean;
   attemptId: string;
   errorCode?: string;

@@ -183,7 +183,7 @@ export default function DocumentsScreen() {
         {!loading && items.length === 0 && <Text style={styles.muted}>No documents for this child yet.</Text>}
         {items.map(item => <SectionCard key={item.id} title={item.displayName}>
           <Text style={styles.muted}>{item.originalFilename} · {(item.sizeBytes / 1024 / 1024).toFixed(2)} MiB · {formatDate(item.createdAt)}</Text>
-          <Text style={styles.body}>Status: {item.status === 'deleting' ? 'Deletion pending' : item.status}{item.errorMessage ? ` — ${item.errorMessage}` : ''}</Text>
+          <Text style={styles.body}>Status: {item.status === 'deleting' ? 'Deletion pending' : item.status === 'needs-ocr' ? 'Needs OCR' : item.status}{item.errorMessage ? ` — ${item.errorMessage}` : ''}</Text>
           {item.status !== 'deleting' && <>
             {editing === item.id ? <View>
               <TextInput accessibilityLabel="Display name" value={name} onChangeText={setName} style={styles.input} maxLength={120} />

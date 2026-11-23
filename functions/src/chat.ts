@@ -1,3 +1,5 @@
+import { isDocumentQuestion, type RetrievedPassage } from './documentText';
+
 export const MAX_MESSAGE_CHARACTERS = 4000;
 const MAX_HISTORY_MESSAGES = 20;
 const MAX_HISTORY_CHARACTERS = 16000;
@@ -10,7 +12,6 @@ export class AssistantError extends Error {
     this.name = 'AssistantError';
   }
 }
-
 export const SAFE_FAILURE = 'The assistant could not respond. Please retry.';
 
 export const INSTRUCTIONS = `You are Hands Assistant, a supportive assistant for parents and caregivers of autistic children.
@@ -28,7 +29,7 @@ const profileFields: Record<string, string> = {
   medication: 'Reported medication', medicationDetails: 'Reported medication details',
 };
 
-type StoredMessage = { sender?: unknown; text?: unknown; kind?: unknown };
+type StoredMessage = { sender?: unknown; text?: unknown; kind?: unknown; searchDocuments?: unknown; documentReply?: unknown };
 
 export function requireMessageId(data: unknown): { childId: string; messageId: string } {
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
@@ -86,6 +87,7 @@ function readHistory(values: unknown): { sender: 'user' | 'bot'; text: string }[
   for (const value of values) {
     if (!value || typeof value !== 'object') continue;
     const message = value as StoredMessage;
+    if (message.searchDocuments === true || message.documentReply === true) continue;
     if ((message.sender !== 'user' && message.sender !== 'bot') || message.kind === 'notice' ||
       typeof message.text !== 'string' || !message.text.trim() || message.text.length > MAX_MESSAGE_CHARACTERS) continue;
     if (message.sender === 'bot' && message.kind !== 'chat' && (
@@ -139,7 +141,8 @@ export class WindowRateLimiter {
 export type AssistantDependencies = {
   rateLimit(uid: string): void;
   load(uid: string, childId: string, messageId: string): Promise<{ question: unknown; questionnaire: unknown; history: unknown }>;
-  generate(prompt: string, uid: string, childId: string, messageId: string): Promise<unknown>;
+  retrieve?(uid: string, childId: string, question: string): Promise<RetrievedPassage | null>;
+  generate(prompt: string, uid: string, childId: string, messageId: string, passage?: RetrievedPassage | null): Promise<unknown>;
 };
 
 export async function createAssistantReply(uid: string | undefined, data: unknown, dependencies: AssistantDependencies): Promise<string> {
@@ -152,7 +155,12 @@ export async function createAssistantReply(uid: string | undefined, data: unknow
       throw new AssistantError('not-found', 'Message unavailable.');
     }
     const prompt = buildPrompt(question, questionnaire, history);
-    return parseResponse(await dependencies.generate(prompt, uid, childId, messageId));
+    let passage: RetrievedPassage | null | undefined;
+    if (isDocumentQuestion(question)) {
+      if (!dependencies.retrieve) throw new AssistantError('internal', SAFE_FAILURE, 'retrieval_unavailable');
+      passage = await dependencies.retrieve(uid, childId, requireSavedQuestion(question));
+    }
+    return parseResponse(await dependencies.generate(prompt, uid, childId, messageId, passage));
   } catch (error) {
     if (error instanceof AssistantError) throw error;
     throw new AssistantError('internal', SAFE_FAILURE, 'dependency_failure', error);

@@ -17,7 +17,7 @@ Set `EXPO_PUBLIC_FIREBASE_API_KEY` in an ignored local `.env` file or your build
 
 Signed-out users see Login and Signup. Signed-in users see Home and Hands Assistant. Home opens Child Profile to review saved answers. A new user can begin with the five-step questionnaire or, in the local emulator environment, select a PDF first. The questionnaire saves only when the user selects **Save profile** or **Save Profile Changes**; there is no autosave. Web authentication uses browser persistence, and native authentication uses AsyncStorage.
 
-The legacy questionnaire path is the `questionnaire` field on `users/{uid}`. New profiles use `users/{uid}/children/{childId}` with `displayName`, `questionnaire`, `schemaVersion: 1`, and server `createdAt`/`updatedAt` timestamps. `users/{uid}.activeChildId` selects the child shown throughout the app. The questionnaire has no name field, so new profiles use `Child profile` as a neutral display name. Document metadata belongs at `users/{uid}/children/{childId}/documents/{documentId}`. No RAG data is created.
+The legacy questionnaire path is the `questionnaire` field on `users/{uid}`. New profiles use `users/{uid}/children/{childId}` with `displayName`, `questionnaire`, `schemaVersion: 1`, and server `createdAt`/`updatedAt` timestamps. `users/{uid}.activeChildId` selects the child shown throughout the app. The questionnaire has no name field, so new profiles use `Child profile` as a neutral display name. Document metadata belongs at `users/{uid}/children/{childId}/documents/{documentId}`; server-only text chunks live in each document's `chunks` subcollection.
 
 On first profile load, a legacy account without `activeChildId` is migrated in a Firestore transaction to child ID `primary`. The transaction copies the entire legacy questionnaire object, records `childProfileSchemaVersion: 1` on the parent, and sets `activeChildId`. Repeated loads leave an existing child untouched; a newer `primary` child is never replaced by older legacy data. The original `users/{uid}.questionnaire` remains. If migration fails and `primary` is confirmed absent, the profile screen can still review the legacy answers. Editing retries migration before writing to the child. Remove the legacy field only in a later, separately verified cleanup after all supported clients and accounts have migrated and backups have been checked.
 
@@ -30,7 +30,9 @@ A profile read failure shows a retry action on Home and does not block access to
 1. The signed-in client saves a user message in `users/{uid}/children/{childId}/conversations/default/messages` under a stable Firestore ID with that `childId`.
 2. `utils/queryGPT.ts` calls the `askHandsAssistant` Firebase v2 callable function with the child ID and message ID. Firebase sends the signed-in user's auth token.
 3. The function validates both IDs, checks that the child is active, and uses the verified `request.auth.uid` to load the saved message, that child's questionnaire, and up to 20 recent messages from that child's conversation. It accepts no client-provided UID, profile, or history.
-4. The function selects its model and mode from server-side configuration. Live mode calls the OpenAI **Responses API** with a 1,200-token output limit and `store: false`. Luna uses low reasoning effort; GPT-4o uses temperature 0.7. Emulator-only mock mode returns a fixed development reply without calling OpenAI. The backend claims the request and writes the answer under a deterministic message ID; retries return that saved answer without another provider call. The client receives only the reply text and never writes assistant messages.
+4. For a saved message with `searchDocuments: true` (the **Search documents** checkbox), or a question mentioning a document, PDF, IEP, or report, `createAssistantReply` calls `retrieveDocumentPassage` before generation/mode selection. Retrieval rechecks the selected child and searches only that authenticated user's ready, consented, non-deleting documents. It uses a bounded Firestore keyword query with a conservative relevance gate: at least two meaningful terms, and every meaningful query term must occur in the passage. Common words and a name alone cannot qualify. This is literal keyword matching, not semantic search; paraphrases may abstain.
+5. `generateAssistantResponse` in `functions/src/model.ts` selects the mode. Ordinary mock chat still returns `DEVELOPMENT_MOCK_REPLY` (the canned “Development mock reply”). Before this change there was no retrieval step at all. Document mock replies now contain the actual chunk text, labeled **Retrieved passage (mock; not generated advice)**, with a backend-resolved document name and 1-based PDF page. No match returns exactly “I couldn’t find supporting evidence in this child’s documents” without a source. The backend claims and saves replies under deterministic IDs. Document retries re-run retrieval, so deletion also invalidates cached evidence for a repeated message ID. Existing historical messages otherwise remain.
+6. Ordinary live chat retains its existing Responses API settings. Local PDF consent does not authorize external processing: document questions in live mode fail closed before reading a key or creating a provider client, and document-derived replies are excluded from ordinary generation history. The client receives reply text and never writes assistant messages.
 
 `AI_MODE=live` and `OPENAI_MODEL=gpt-6-luna` are the defaults. The only supported models are `gpt-6-luna` and `gpt-4o`; `gpt-4o` is retained only for temporary legacy comparison. Luna remains the default. Unsupported settings return a generic configuration failure. The client cannot choose the mode or model.
 
@@ -42,13 +44,13 @@ The assistant gives supportive educational information, acknowledges uncertainty
 
 ## Local PDF documents and deletion
 
-**Development only.** The document feature requires Auth, Firestore, Functions, and Storage emulators under `demo-hands`. Use fictional PDF data. The chatbot uses questionnaire and chat data; it does not read PDFs or send PDF content to OpenAI. The chatbot model setting does not control PDF processing.
+**Development only.** The document feature requires Auth, Firestore, Functions, and Storage emulators under `demo-hands`. Use fictional PDF data and `AI_MODE=mock`. Extraction and keyword retrieval are local; they make no external AI calls. OCR, embeddings, and vector databases are not implemented.
 
-The Child Profile screen offers **Complete questionnaire** and **Upload a PDF** before a child profile exists. Choosing the PDF path opens **Manage Documents**; selecting a valid PDF creates an empty child profile and opens the usual upload notice. Canceling the file picker or choosing an invalid PDF creates no profile. For each upload, review the notice naming that PDF and child, check the initially unchecked acknowledgement, then choose **Upload this PDF**. **Cancel** at the notice makes no reservation or upload, though the child profile created after file selection remains available. PDF content does not populate questionnaire answers or provide Assistant context; users can add questionnaire answers later. The server publishes consent version 2 and `local-only` processing mode through `documentUploadPolicy`; unknown modes block upload. `reserveDocument` requires the matching version and mode and writes a server-timestamped `consentReceipt` on the document. A future external PDF processing feature must introduce a new notice and consent version before sending existing or new PDFs to a provider.
+The Child Profile screen offers **Complete questionnaire** and **Upload a PDF** before a child profile exists. Choosing the PDF path opens **Manage Documents**; selecting a valid PDF creates an empty child profile and opens the upload notice. Canceling the picker or choosing an invalid PDF creates no profile. Review the notice naming the PDF and child, check the initially unchecked acknowledgement, then choose **Upload this PDF**. Cancel at the notice makes no reservation or upload. The server now requires consent version 3 and `local-only` processing mode, with a server-timestamped receipt. Version 2 explicitly excluded chatbot use, so old uploads are not searched: delete and re-upload with the new notice. PDFs do not fill questionnaire answers.
 
-Each document owns a private PDF at `users/{uid}/children/{childId}/documents/{documentId}/original.pdf` in the `demo-hands.appspot.com` emulator bucket and Firestore metadata at the matching child document path. A server-only job at the sibling `documentDeletionJobs/{documentId}` coordinates cleanup. There are currently no extracted text, pages, chunks, embeddings, vector records, provider-hosted files, vector-store associations, summaries, or document-derived caches in the PDF flow. The deletion service recursively removes any Firestore document subcollections if they are present, including nested pages and chunks. `FutureDocumentCleanupAdapter` in `functions/src/documentCleanup.ts` is an extension point tested with a fake; it performs no provider cleanup today. A future implementation must resolve resource IDs from trusted server records, verify document ownership, and remove only document-owned resources. It must never remove a shared child-wide vector store when deleting one document.
+Each document owns a private PDF at `users/{uid}/children/{childId}/documents/{documentId}/original.pdf` in the `demo-hands.appspot.com` emulator bucket. The existing Storage trigger validates size, signature, PDF structure, encryption, and the upload attempt. It then extracts text with local PDF.js, following the [official Node example](https://github.com/mozilla/pdf.js/blob/master/examples/node/getinfo.mjs). Chunks never cross physical PDF pages; blank pages still count. Status progresses through `validating` and `processing`; a single transaction writes all chunks and changes status to `ready`. A no-text/image-only PDF becomes `needs-ocr`, displayed as **Needs OCR**, with zero chunks. Local limits are 10 MiB, 200 pages, 400 chunks, and 10 documents per child. An expired worker can be retried through finalization; stale workers and tombstones cannot republish deleted data. The existing deletion service recursively removes the chunks as well as the PDF and metadata. No provider resources or vector records are created.
 
-The authenticated `deleteDocument` callable derives UID from callable auth, validates IDs, marks metadata `deleting`, releases its quota slot, and creates a private job in one Firestore transaction. It then removes the PDF and descendants, followed by user-facing metadata. The job records completed steps and uses a lease and bounded exponential retry delay for failures. A confirmed missing file is treated as removed; other failures remain pending. The UI shows **Deletion pending** and allows retry until cleanup is confirmed. A completed job keeps only a non-content tombstone for 30 days to block late workers. Storage finalizers check the job and upload attempt before publishing and remove late objects. The chatbot currently has no document sources or document evidence to invalidate. Existing chat messages that quote content remain unless separately removed. Emulator exports are separate local copies and are not erased by deletion in the running emulator.
+The authenticated `deleteDocument` callable derives UID from auth, marks metadata `deleting`, releases its quota slot, and creates a private job in one transaction. Retrieval excludes it immediately. Cleanup removes the PDF, descendants, and metadata; failures remain pending with bounded retries. The UI allows retry. Completed jobs keep a non-content tombstone for 30 days to block late workers. Existing historical chat quotations remain unless separately removed. Emulator exports are separate copies and are not erased by deletion in the running emulator.
 
 Retention defaults are centralized in `RETENTION` in `functions/src/documentCleanup.ts`: abandoned uploads after 24 hours without activity; failed records after 7 days; stalled validation or processing only after both 24 hours without activity and an expired worker lease; completed tombstones after 30 days. Active uploads send a server-validated heartbeat every five minutes. Valid uploaded PDFs remain until their owner deletes them. Pending jobs never expire because of age. The local cleanup command scans bounded pages, rechecks eligibility in a transaction, and invokes the same deletion service. Retention is enforced only when this worker runs, including on-demand reconciliation when the document screen opens or a reservation begins. Development overrides in the Functions environment are `HANDS_ABANDONED_UPLOAD_HOURS` (1–72), `HANDS_FAILED_DOCUMENT_DAYS` (1–30), `HANDS_DOCUMENT_WORKER_LEASE_MINUTES` (1–60), `HANDS_DOCUMENT_TOMBSTONE_DAYS` (8–90), and `HANDS_DOCUMENT_CLEANUP_BATCH_SIZE` (1–200); invalid values fail closed. The tombstone minimum exceeds the seven-day local event window. No scheduler or Firestore TTL is deployed. A later emulator or deployed scheduler can call the same service after separately reviewing retry/event lifetime and provider retention.
 
@@ -160,6 +162,50 @@ Copy `.env.example` to `.env`, set `EXPO_PUBLIC_FIREBASE_EMULATORS=true`, and re
 
 Create a new key in the OpenAI project, run `firebase functions:secrets:set OPENAI_API_KEY` again, and redeploy `askHandsAssistant` so instances receive the new version. Then revoke the old key in the OpenAI dashboard. If an old real key was ever placed in an `EXPO_PUBLIC_*` variable or published bundle, revoke it immediately; removing the source does not invalidate previously distributed bundles. See [Firebase secret rotation](https://firebase.google.com/docs/functions/config-env) and the [OpenAI API dashboard](https://platform.openai.com/).
 
+## Repeat the PDF extraction and citation test (PowerShell)
+
+Use Node 22.13 or later in the Node 22 line and Java 21. No OpenAI key, billing, cloud-project login, or deployment is needed. Leave secrets unchanged. In `functions/.env.local`, ensure `AI_MODE=mock`; if that file does not exist, copy the supplied example. The test runner rejects a non-mock local configuration and guards the OpenAI constructor and external HTTP inside Functions workers.
+
+```powershell
+Set-Location C:\Users\nasod\hands-dir\hands
+npm ci
+npm --prefix functions ci
+if (!(Test-Path functions/.env.local)) { Copy-Item functions/.env.local.example functions/.env.local }
+npm test
+npm --prefix functions test
+npm run typecheck
+npm run lint
+npm run lint:functions
+npm run test:documents
+npm run test:rules
+```
+
+`test:documents` builds the current backend and starts fresh `demo-hands` emulators using `firebase.test.json`: Auth 19099, Firestore 18080, Functions 15001, Storage 19199. It does not import/export data, use the ordinary app emulator ports, or clear a running app session. Its temporary hub locator is isolated too. Both test suites shut their emulators down afterward. Run them sequentially. The PDF test starts with the committed, fictional `tests/fixtures/alex-classroom-plan.pdf`; only its third physical page contains “For classroom tests, Alex may use the quiet testing room”. It uploads bytes with authenticated client SDKs and current consent, waits for background processing, and calls the actual callable. It checks the passage, backend-resolved name/page, no-match/common-word abstention, sibling/account/inactive-child isolation, processing/deleting exclusions, deletion and cached retries, image-only handling, and zero provider calls. `tests/fixtures/create-classroom-pdf.cjs` regenerates the fixture if needed.
+
+For the in-app check, stop an old app emulator with Ctrl+C so the new code/rules can load (allow its export to finish if enabled), then run this in the first PowerShell window:
+
+```powershell
+Set-Location C:\Users\nasod\hands-dir\hands
+$env:AI_MODE = 'mock'
+npm run emulators
+```
+
+In a second window, use process-local public Firebase settings; the emulator accepts a fictional API key:
+
+```powershell
+Set-Location C:\Users\nasod\hands-dir\hands
+$env:EXPO_PUBLIC_FIREBASE_EMULATORS = 'true'
+$env:EXPO_PUBLIC_FIREBASE_EMULATOR_HOST = 'localhost'
+$env:EXPO_PUBLIC_FIREBASE_API_KEY = 'demo-hands-local'
+npx expo start --web --clear
+```
+
+1. Sign up/sign in with a fictional local account. Open **Review Child Profile → Upload a PDF** (or **Manage Documents** for an existing profile). Select `tests/fixtures/alex-classroom-plan.pdf`, acknowledge the new notice, and upload. Wait for **Status: ready**. Rename it to **Alex classroom plan** and save.
+2. Open **Hands Assistant**, check **Search documents**, and ask **Which room can Alex use for classroom tests?** Expect a labeled retrieved passage containing the sentence above, followed by **Source: Alex classroom plan (PDF page 3).**
+3. Ask **What is Alex’s favorite lunch?** Expect **I couldn’t find supporting evidence in this child’s documents**, without a citation. Uncheck Search documents and send **Hello** to check ordinary mock chat.
+4. The app currently has no child-switch UI. To manually repeat the automated sibling check, open the local Emulator UI at `http://localhost:4000`, find the fictional account's UID, and in Firestore add `users/{uid}/children/sibling` with `displayName: "Fictional sibling"`, `questionnaire: {}`, and `schemaVersion: 1`. Set `users/{uid}.activeChildId` to `sibling`, then reload the app. Check Search documents and ask the room question: expect no evidence and no source. Restore the original child ID and reload.
+5. Delete the PDF from Manage Documents, return to Assistant, and send the room question again with Search documents checked. Expect no evidence and no citation. Old chat quotations remain as described in the notice. Upload an image-only PDF to check **Needs OCR**; OCR is not performed.
+
 ## Checks
 
 ```powershell
@@ -190,4 +236,4 @@ The manual checks below require emulators or a deployed function:
 7. Missing backend secret: in live emulator mode, use a test Firebase project without the secret; see a generic error and a non-sensitive server diagnostic.
 8. Web and mobile: check browser, Android Emulator, iOS Simulator, and any physical device you support. Ensure emulator host settings match the device and that production mode reaches the deployed callable.
 
-Vector search and RAG remain future work.
+Vector search remains future work; the local PDF path uses keyword retrieval only.

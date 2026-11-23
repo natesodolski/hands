@@ -36,7 +36,7 @@ export default function ChildProfileScreen() {
           {profile.status === 'missing' && <SectionCard title="Start your child's profile"><Text style={styles.message}>Choose how you would like to begin.</Text><AppButton label="Complete questionnaire" onPress={() => openQuestionnaire('create')} style={styles.action} /><AppButton label="Upload a PDF" variant="secondary" disabled={!useFirebaseEmulators} onPress={() => navigation.navigate('Documents')} style={styles.action} />{!useFirebaseEmulators && <Text style={styles.message}>PDF upload is available in the local development environment.</Text>}</SectionCard>}
           {questionnaire && <>
             {profile.status === 'ready' && <AppButton label="Manage Documents" variant="secondary" onPress={() => navigation.navigate('Documents')} style={styles.action} />}
-            <Text style={styles.intro}>{pdfOnly ? 'Your profile is ready for a PDF. PDFs are stored locally and do not fill in questionnaire answers or provide context to the Assistant. You can add answers anytime.' : 'Review the information saved to your account. You can update it at any time.'}</Text>
+            <Text style={styles.intro}>{pdfOnly ? 'Your profile is ready for a PDF. Use Search documents in the Assistant to find passages from ready PDFs. You can add questionnaire answers anytime.' : 'Review the information saved to your account. You can update it at any time.'}</Text>
             {!pdfOnly && profileSections(questionnaire).map(section => (
               <SectionCard key={section.title} title={section.title}>
                 {section.answers.map(answer => <View key={answer.label} style={styles.answerRow}><Text style={styles.answerLabel}>{answer.label}</Text><Text style={styles.answerValue}>{answer.value}</Text></View>)}

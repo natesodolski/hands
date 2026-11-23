@@ -18,10 +18,22 @@ const { Timestamp } = requireFunctions('firebase-admin/firestore');
 const { requestDocumentDeletion, runDocumentCleanup, retentionEligible, RETENTION } = require('../functions/lib/documentCleanup');
 
 const projectId = 'demo-hands';
+const ports = require('../firebase.test.json').emulators;
 let a;
 let b;
 let pdf;
 let admin;
+
+async function waitProcessed(db, uid, childId, id) {
+  const record = doc(db, `users/${uid}/children/${childId}/documents/${id}`);
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    const snapshot = await getDoc(record);
+    if (!snapshot.exists() || ['ready', 'needs-ocr', 'failed', 'deleting'].includes(snapshot.get('status'))) return snapshot;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.fail('Background PDF processing did not finish');
+}
 
 async function account(label) {
   const app = initializeApp({ apiKey: 'test-key', authDomain: `${projectId}.firebaseapp.com`, projectId,
@@ -30,16 +42,20 @@ async function account(label) {
   const db = getFirestore(app);
   const functions = getFunctions(app, 'us-central1');
   const storage = getStorage(app);
-  connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
-  connectFirestoreEmulator(db, '127.0.0.1', 8080);
-  connectFunctionsEmulator(functions, '127.0.0.1', 5001);
-  connectStorageEmulator(storage, '127.0.0.1', 9199);
+  connectAuthEmulator(auth, `http://127.0.0.1:${ports.auth.port}`, { disableWarnings: true });
+  connectFirestoreEmulator(db, '127.0.0.1', ports.firestore.port);
+  connectFunctionsEmulator(functions, '127.0.0.1', ports.functions.port);
+  connectStorageEmulator(storage, '127.0.0.1', ports.storage.port);
   const email = `${label}-${Date.now()}@example.test`;
   const user = (await createUserWithEmailAndPassword(auth, email, 'test-password-123')).user;
   await setDoc(doc(db, `users/${user.uid}/children/child-1`), { displayName: 'Fictional child', questionnaire: {}, schemaVersion: 1 });
   return { app, auth, db, functions, storage, uid: user.uid,
     attempts: new Map(),
-    call: (name, data) => httpsCallable(functions, name)(data).then(result => result.data),
+    call: async (name, data) => {
+      const result = (await httpsCallable(functions, name)(data)).data;
+      if (name === 'finalizeDocument') await waitProcessed(db, user.uid, data.childId, data.documentId);
+      return result;
+    },
     record: id => doc(db, `users/${user.uid}/children/child-1/documents/${id}`),
     object: id => ref(storage, `users/${user.uid}/children/child-1/documents/${id}/original.pdf`),
   };
@@ -47,7 +63,7 @@ async function account(label) {
 
 async function reserve(client, extra = {}) {
   const result = await client.call('reserveDocument', { childId: 'child-1', originalFilename: 'fictional.pdf', sizeBytes: pdf.length,
-    category: 'other', consentVersion: 2, processingMode: 'local-only', ...extra });
+    category: 'other', consentVersion: 3, processingMode: 'local-only', ...extra });
   client.attempts.set(result.documentId, result.attemptId);
   return result;
 }
@@ -56,9 +72,10 @@ function upload(client, id, bytes) {
 }
 
 before(async () => {
-  const document = await PDFDocument.create();
-  document.addPage([200, 200]);
-  pdf = new Uint8Array(await document.save());
+  assert.equal(process.env.AI_MODE, 'mock', 'Run with AI_MODE=mock');
+  assert.equal(process.env.GCLOUD_PROJECT, projectId);
+  assert.ok(process.env.HANDS_AI_AUDIT_FILE, 'Run through npm run test:documents (provider guard required)');
+  pdf = new Uint8Array(fs.readFileSync(path.join(__dirname, 'fixtures/alex-classroom-plan.pdf')));
   admin = initializeAdmin({ projectId }, 'documents-test-admin');
   a = await account('a');
   b = await account('b');
@@ -71,9 +88,9 @@ test('uploads validate, list, edit, and delete idempotently', async () => {
   await a.call('finalizeDocument', { childId: 'child-1', documentId });
   await a.call('finalizeDocument', { childId: 'child-1', documentId });
   let snapshot = await getDoc(a.record(documentId));
-  assert.equal(snapshot.get('status'), 'uploaded');
+  assert.equal(snapshot.get('status'), 'ready');
   assert.equal(snapshot.get('sizeBytes'), pdf.length);
-  assert.equal(snapshot.get('consentReceipt.version'), 2);
+  assert.equal(snapshot.get('consentReceipt.version'), 3);
   assert.equal(snapshot.get('consentReceipt.processingMode'), 'local-only');
   assert.ok(snapshot.get('consentReceipt.acknowledgedAt'));
   await updateDoc(a.record(documentId), { displayName: 'Renamed', category: 'IEP', updatedAt: serverTimestamp() });
@@ -87,6 +104,98 @@ test('uploads validate, list, edit, and delete idempotently', async () => {
   assert.equal((await getDoc(a.record(documentId))).exists(), false);
 });
 
+test('real three-page PDF -> background extraction -> authorized retrieval -> backend citation; no provider calls', async () => {
+  const db = getAdminFirestore(admin);
+  const childPath = `users/${a.uid}/children/child-1`;
+  await setDoc(doc(a.db, `users/${a.uid}`), { activeChildId: 'child-1' });
+  await setDoc(doc(a.db, `users/${a.uid}/children/sibling`), { displayName: 'Fictional sibling' });
+  const { documentId } = await reserve(a, { originalFilename: 'alex-classroom-plan.pdf' });
+  await upload(a, documentId, pdf);
+  // No finalize callable or pre-seeded text: the Storage event must do the work.
+  const ready = await waitProcessed(a.db, a.uid, 'child-1', documentId);
+  assert.equal(ready.get('status'), 'ready');
+  assert.equal(ready.get('pageCount'), 3);
+  const chunks = await db.doc(`${childPath}/documents/${documentId}`).collection('chunks').get();
+  const target = 'For classroom tests, Alex may use the quiet testing room';
+  assert.deepEqual(chunks.docs.filter(chunk => chunk.get('text').includes(target)).map(chunk => chunk.get('page')), [3]);
+  assert.ok(chunks.docs.some(chunk => chunk.get('page') === 1));
+  assert.ok(chunks.docs.some(chunk => chunk.get('page') === 2));
+  // This editable name must be resolved by the backend, never supplied in a chat request.
+  await updateDoc(a.record(documentId), { displayName: 'Alex classroom plan', updatedAt: serverTimestamp() });
+  const question = 'Which room can Alex use for classroom tests?';
+  const ask = async (client, childId, id, text = question, documents = true) => {
+    await setDoc(doc(client.db, `users/${client.uid}/children/${childId}/conversations/default/messages/${id}`), {
+      id, childId, sender: 'user', kind: 'chat', text, createdAt: Date.now(), timestamp: serverTimestamp(),
+      ...(documents ? { searchDocuments: true } : {}),
+    });
+    return (await client.call('askHandsAssistant', { childId, messageId: id })).reply;
+  };
+  const noEvidence = reply => {
+    assert.equal(reply, 'I couldn’t find supporting evidence in this child’s documents');
+    assert.doesNotMatch(reply, /quiet testing room|Source:|PDF page|Retrieved passage/);
+  };
+  const reply = await ask(a, 'child-1', 'room-question');
+  assert.match(reply, /^Retrieved passage \(mock; not generated advice\):/);
+  assert.ok(reply.includes(target));
+  assert.match(reply, /Source: Alex classroom plan \(PDF page 3\)\.$/);
+  assert.equal((await getDoc(doc(a.db, `${childPath}/conversations/default/messages/reply_room-question`))).get('text'), reply);
+  noEvidence(await ask(a, 'child-1', 'unanswered', 'What is Alex’s favorite lunch?'));
+  noEvidence(await ask(a, 'child-1', 'common-only', 'What does the document say?'));
+  await updateDoc(doc(a.db, `users/${a.uid}`), { activeChildId: 'sibling' });
+  noEvidence(await ask(a, 'sibling', 'sibling-question'));
+  await assert.rejects(a.call('askHandsAssistant', { childId: 'child-1', messageId: 'room-question' }), { code: 'functions/not-found' });
+  await updateDoc(doc(a.db, `users/${a.uid}`), { activeChildId: 'child-1' });
+  await setDoc(doc(b.db, `users/${b.uid}`), { activeChildId: 'child-1' });
+  noEvidence(await ask(b, 'child-1', 'other-account-question'));
+  assert.match(await ask(b, 'child-1', 'ordinary-chat', 'Hello', false), /^Development mock reply:/);
+  const identity = { uid: a.uid, childId: 'child-1', documentId };
+  assert.equal(await requestDocumentDeletion(db, identity, 'owner'), 'pending');
+  noEvidence(await ask(a, 'child-1', 'deleting-question'));
+  await a.call('deleteDocument', { childId: 'child-1', documentId });
+  assert.equal((await db.doc(`${childPath}/documents/${documentId}`).collection('chunks').get()).empty, true);
+  noEvidence(await ask(a, 'child-1', 'deleted-question'));
+  // Retrying the original message ID must not replay a stale cached citation.
+  noEvidence((await a.call('askHandsAssistant', { childId: 'child-1', messageId: 'room-question' })).reply);
+  const events = fs.readFileSync(process.env.HANDS_AI_AUDIT_FILE, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
+  assert.ok(events.some(event => event.event === 'sdk-guard-installed'));
+  assert.equal(events.filter(event => event.event === 'provider-call').length, 0);
+});
+
+test('an image-only PDF is Needs OCR with no searchable chunks', async () => {
+  const document = await PDFDocument.create();
+  const page = document.addPage([200, 200]);
+  const pixel = await document.embedPng(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aFuoAAAAASUVORK5CYII=', 'base64'));
+  page.drawImage(pixel, { x: 10, y: 10, width: 180, height: 180 });
+  const bytes = await document.save();
+  const { documentId } = await reserve(a, { sizeBytes: bytes.length });
+  await upload(a, documentId, bytes);
+  const snapshot = await waitProcessed(a.db, a.uid, 'child-1', documentId);
+  assert.equal(snapshot.get('status'), 'needs-ocr');
+  assert.equal(snapshot.get('chunkCount'), 0);
+  await a.call('deleteDocument', { childId: 'child-1', documentId });
+});
+
+test('document questions without a checkbox still retrieve, and processing documents cannot supply evidence', async () => {
+  await setDoc(doc(b.db, `users/${b.uid}`), { activeChildId: 'child-1' });
+  const { documentId } = await reserve(b);
+  await upload(b, documentId, pdf);
+  assert.equal((await waitProcessed(b.db, b.uid, 'child-1', documentId)).get('status'), 'ready');
+  const record = getAdminFirestore(admin).doc(b.record(documentId).path);
+  await record.update({ status: 'processing' });
+  const ask = async id => {
+    await setDoc(doc(b.db, `users/${b.uid}/children/child-1/conversations/default/messages/${id}`), {
+      id, childId: 'child-1', sender: 'user', kind: 'chat',
+      text: 'According to the documents, which room can Alex use for classroom tests?',
+      createdAt: Date.now(), timestamp: serverTimestamp(),
+    });
+    return (await b.call('askHandsAssistant', { childId: 'child-1', messageId: id })).reply;
+  };
+  assert.equal(await ask('processing-evidence'), 'I couldn’t find supporting evidence in this child’s documents');
+  await record.update({ status: 'ready' });
+  assert.match(await ask('ready-evidence'), /quiet testing room.*Source: fictional \(PDF page 3\)/s);
+  await b.call('deleteDocument', { childId: 'child-1', documentId });
+});
+
 test('invalid bytes fail safely and retry with a reselected PDF succeeds', async () => {
   const { documentId } = await reserve(a);
   await upload(a, documentId, new Uint8Array(Buffer.from('not a PDF')));
@@ -95,7 +204,7 @@ test('invalid bytes fail safely and retry with a reselected PDF succeeds', async
   await reserve(a, { documentId });
   await upload(a, documentId, pdf);
   await a.call('finalizeDocument', { childId: 'child-1', documentId });
-  assert.equal((await getDoc(a.record(documentId))).get('status'), 'uploaded');
+  assert.equal((await getDoc(a.record(documentId))).get('status'), 'ready');
   await a.call('deleteDocument', { childId: 'child-1', documentId });
 });
 
@@ -144,7 +253,7 @@ test('late cancellation cannot remove a validated PDF', async () => {
   await upload(a, documentId, pdf);
   await a.call('finalizeDocument', { childId: 'child-1', documentId });
   await a.call('cancelDocument', { childId: 'child-1', documentId });
-  assert.equal((await getDoc(a.record(documentId))).get('status'), 'uploaded');
+  assert.equal((await getDoc(a.record(documentId))).get('status'), 'ready');
   await a.call('deleteDocument', { childId: 'child-1', documentId });
 });
 
@@ -164,17 +273,17 @@ test('resumable browser-style upload validates a Blob', async () => {
   });
   await new Promise((resolve, reject) => task.on('state_changed', () => {}, reject, resolve));
   await a.call('finalizeDocument', { childId: 'child-1', documentId });
-  assert.equal((await getDoc(a.record(documentId))).get('status'), 'uploaded');
+  assert.equal((await getDoc(a.record(documentId))).get('status'), 'ready');
   await a.call('deleteDocument', { childId: 'child-1', documentId });
 });
 
 test('signed-out calls and spoofed identities are rejected before document access', async () => {
   const guest = initializeApp({ apiKey: 'test-key', projectId, appId: 'test-guest' }, 'documents-guest');
   const functions = getFunctions(guest, 'us-central1');
-  connectFunctionsEmulator(functions, '127.0.0.1', 5001);
+  connectFunctionsEmulator(functions, '127.0.0.1', ports.functions.port);
   try {
     await assert.rejects(httpsCallable(functions, 'reserveDocument')({ childId: 'child-1',
-      originalFilename: 'fictional.pdf', sizeBytes: pdf.length, category: 'other', consentVersion: 2, processingMode: 'local-only' }),
+      originalFilename: 'fictional.pdf', sizeBytes: pdf.length, category: 'other', consentVersion: 3, processingMode: 'local-only' }),
     error => error.code === 'functions/unauthenticated');
     await assert.rejects(httpsCallable(functions, 'deleteDocument')({ childId: 'child-1', documentId: 'doc-1' }),
       error => error.code === 'functions/unauthenticated');
@@ -204,7 +313,7 @@ test('another account cannot alter a reserved document or use an editable path',
 
 test('consent policy is local-only and stale or forged consent is rejected', async () => {
   const policy = await a.call('documentUploadPolicy', { childId: 'child-1' });
-  assert.deepEqual(policy, { consentVersion: 2, processingMode: 'local-only', storage: 'Firebase development emulators' });
+  assert.deepEqual(policy, { consentVersion: 3, processingMode: 'local-only', storage: 'Firebase development emulators' });
   for (const extra of [{ consentVersion: 1 }, { processingMode: 'external-ai' }, { consentVersion: undefined }]) {
     await assert.rejects(reserve(a, extra), error => error.code === 'functions/invalid-argument');
   }

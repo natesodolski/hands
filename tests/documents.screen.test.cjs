@@ -38,7 +38,7 @@ function loadScreen(services) {
         return () => { entry.stopped = true; };
       },
       reconcile: async () => {},
-      getUploadPolicy: async () => ({ consentVersion: 2, processingMode: 'local-only', storage: 'Firebase development emulators' }),
+      getUploadPolicy: async () => ({ consentVersion: 3, processingMode: 'local-only', storage: 'Firebase development emulators' }),
       uploadDocument: async () => { services.uploads = (services.uploads || 0) + 1; },
       validatePickedPdf: asset => {
         if (!asset.name?.endsWith('.pdf') || !asset.size || asset.size > 10 * 1024 * 1024) throw new Error('Choose a PDF up to 10 MiB.');
@@ -73,8 +73,9 @@ test('switching children and accounts clears stale document listeners and lists'
   const Screen = loadScreen(services);
   let root;
   await renderer.act(async () => { root = renderer.create(React.createElement(Screen)); });
-  await renderer.act(async () => { services.listeners[0].onItems([item('Alpha report')], false); });
+  await renderer.act(async () => { services.listeners[0].onItems([{ ...item('Alpha report'), status: 'needs-ocr' }], false); });
   assert.match(shown(root), /Alpha report/);
+  assert.match(shown(root), /Needs OCR/);
   services.state = { status: 'ready', child: { id: 'child-b', displayName: 'Child B' } };
   await renderer.act(async () => { root.update(React.createElement(Screen)); });
   assert.equal(services.listeners[0].stopped, true);

@@ -40,7 +40,8 @@ service cloud.firestore {
             && conversationId == 'default'
             && messageId.matches('^[A-Za-z0-9_-]{1,128}$')
             && exists(/databases/$(database)/documents/users/$(uid)/children/$(childId))
-            && request.resource.data.keys().hasOnly(['id', 'childId', 'sender', 'kind', 'text', 'createdAt', 'timestamp'])
+            && request.resource.data.keys().hasOnly(['id', 'childId', 'sender', 'kind', 'text', 'createdAt', 'timestamp', 'searchDocuments'])
+            && request.resource.data.get('searchDocuments', false) is bool
             && request.resource.data.keys().hasAll(['id', 'childId', 'sender', 'kind', 'text', 'createdAt', 'timestamp'])
             && request.resource.data.id == messageId
             && request.resource.data.get('childId', '') == childId

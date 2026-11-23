@@ -94,6 +94,9 @@ test('chat messages must be tagged for the active child', async () => {
   const payload = (id, extra = {}) => ({ id, childId: 'primary', sender: 'user', kind: 'chat',
     text: 'fictional', createdAt: Date.now(), timestamp: serverTimestamp(), ...extra });
   await assertSucceeds(setDoc(doc(messages, 'valid'), payload('valid')));
+  await assertSucceeds(setDoc(doc(messages, 'document-question'), payload('document-question', { searchDocuments: true })));
+  await assertFails(setDoc(doc(messages, 'forged-search'), payload('forged-search', { searchDocuments: 'true' })));
+  await assertFails(setDoc(doc(messages, 'forged-citation'), payload('forged-citation', { documentReply: true })));
   await assertFails(setDoc(doc(messages, 'wrong-child'), payload('wrong-child', { childId: 'other' })));
   await assertFails(setDoc(doc(messages, 'missing-child'), payload('missing-child', { childId: '' })));
   await assertFails(setDoc(doc(messages, 'forged-bot'), payload('forged-bot', { sender: 'bot' })));
