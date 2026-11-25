@@ -1,6 +1,6 @@
 import { getAuth } from 'firebase/auth';
 import {
-  collection, doc, getDoc, getDocFromServer, runTransaction, serverTimestamp,
+  collection, doc, getDoc, getDocFromServer, getDocs, runTransaction, serverTimestamp,
   type CollectionReference, type DocumentReference, type Timestamp,
 } from 'firebase/firestore';
 import { db, firebaseApp } from './firebaseConfig';
@@ -32,7 +32,14 @@ export type ChildDocumentMetadata = {
 };
 
 export const INITIAL_CHILD_ID = 'primary';
+export const MAX_CHILD_PROFILE_NAME_LENGTH = 120;
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
+
+function requireProfileName(value: string): string {
+  const name = typeof value === 'string' ? value.trim() : '';
+  if (!name || name.length > MAX_CHILD_PROFILE_NAME_LENGTH) throw new Error('Enter a profile name between 1 and 120 characters.');
+  return name;
+}
 
 export function validChildId(value: unknown): value is string {
   return typeof value === 'string' && ID.test(value);
@@ -104,6 +111,16 @@ export async function loadChildProfile(childId: string): Promise<ChildProfile | 
   return snapshot.exists() ? decodeChild(snapshot.id, snapshot.data()) : null;
 }
 
+export async function listChildProfiles(): Promise<ChildProfile[]> {
+  const uid = signedInUid();
+  const snapshot = await getDocs(childrenRef());
+  if (signedInUid() !== uid) throw new Error('Account changed.');
+  return snapshot.docs.flatMap(record => {
+    const child = validChildId(record.id) ? decodeChild(record.id, record.data()) : null;
+    return child ? [child] : [];
+  }).sort((a, b) => a.displayName.localeCompare(b.displayName) || a.id.localeCompare(b.id));
+}
+
 // The old questionnaire is users/{uid}.questionnaire. This transaction never replaces an
 // existing child. A retry can safely repair a missing activeChildId after a partial rollout.
 export async function migrateLegacyQuestionnaire(): Promise<string | null> {
@@ -168,20 +185,49 @@ export async function loadActiveChild(): Promise<ActiveChildResult> {
   return { status: 'ready', child };
 }
 
-export async function createChildProfile(questionnaire: ChildQuestionnaire): Promise<string> {
+async function createProfile(questionnaire: ChildQuestionnaire, name: string, allowAdditional: boolean): Promise<string> {
   const parent = userRef();
   const candidate = doc(childrenRef());
   await runTransaction(db, async transaction => {
     const parentSnapshot = await transaction.get(parent);
+    if (signedInUid() !== parent.id) throw new Error('Account changed.');
     const data = parentSnapshot.data();
-    if (data?.activeChildId || isQuestionnaire(data?.questionnaire)) throw new Error('Profile already exists.');
+    if (!allowAdditional && (data?.activeChildId || isQuestionnaire(data?.questionnaire))) throw new Error('Profile already exists.');
+    if (!data?.activeChildId && isQuestionnaire(data?.questionnaire)) throw new Error('Prepare the existing profile first.');
     transaction.set(candidate, {
-      displayName: displayName(questionnaire), questionnaire, schemaVersion: 1,
+      displayName: name, questionnaire, schemaVersion: 1,
       createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
     });
     transaction.set(parent, { activeChildId: candidate.id, childProfileSchemaVersion: 1 }, { merge: true });
   });
   return candidate.id;
+}
+
+export async function createChildProfile(questionnaire: ChildQuestionnaire): Promise<string> {
+  return createProfile(questionnaire, displayName(questionnaire), false);
+}
+
+export async function createNamedChildProfile(name: string): Promise<string> {
+  const normalized = requireProfileName(name);
+  const uid = signedInUid();
+  // Preserve any unmigrated questionnaire before selecting a new, empty child.
+  await migrateLegacyQuestionnaire();
+  if (signedInUid() !== uid) throw new Error('Account changed.');
+  return createProfile({}, normalized, true);
+}
+
+export async function renameChildProfile(childId: string, name: string): Promise<void> {
+  const normalized = requireProfileName(name);
+  const parent = userRef();
+  const child = childRef(childId);
+  await runTransaction(db, async transaction => {
+    const [parentSnapshot, childSnapshot] = await Promise.all([transaction.get(parent), transaction.get(child)]);
+    if (signedInUid() !== parent.id) throw new Error('Account changed.');
+    if (parentSnapshot.data()?.activeChildId !== childId || !childSnapshot.exists() || !decodeChild(childSnapshot.id, childSnapshot.data())) {
+      throw new Error('Active profile unavailable.');
+    }
+    transaction.update(child, { displayName: normalized, updatedAt: serverTimestamp() });
+  });
 }
 
 export async function updateChildQuestionnaire(childId: string, questionnaire: ChildQuestionnaire): Promise<void> {
@@ -203,7 +249,7 @@ export async function changeActiveChild(childId: string): Promise<void> {
   const child = childRef(childId);
   await runTransaction(db, async transaction => {
     const snapshot = await transaction.get(child);
-    if (!snapshot.exists()) throw new Error('Child profile unavailable.');
+    if (!snapshot.exists() || !decodeChild(snapshot.id, snapshot.data())) throw new Error('Child profile unavailable.');
     transaction.set(parent, { activeChildId: childId, childProfileSchemaVersion: 1 }, { merge: true });
   });
 }

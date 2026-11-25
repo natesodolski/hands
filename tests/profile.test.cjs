@@ -25,6 +25,7 @@ function loadScreen(name, services) {
     'firebase/auth': { getAuth: () => services.auth, signOut: async () => {} },
     'react-native': native, 'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
     '../components/AppButton': { default: props => React.createElement('Button', props, props.label) },
+    '../components/ChildProfileSwitcher': { default: () => React.createElement('ProfileSwitcher') },
     '../components/AppInput': { default: props => React.createElement('Input', props) },
     '../components/SectionCard': { default: ({ title, children }) => React.createElement('Card', { title }, React.createElement('Text', null, title), children) },
     '../components/YesNoQuestion': { default: props => React.createElement('YesNo', props) },
@@ -73,6 +74,7 @@ test('Home status follows the active child and opens review', async () => {
   let root;
   await renderer.act(async () => { root = renderer.create(React.createElement(Screen)); });
   assert.match(text(root), /Saved to your account/);
+  assert.equal(root.root.findAllByType('ProfileSwitcher').length, 1);
   button(root, 'Review Child Profile').props.onPress();
   assert.deepEqual(services.calls.navigations, [['ChildProfile']]);
   await renderer.act(async () => { root.unmount(); });
@@ -94,6 +96,7 @@ test('Review Child Profile displays the active child and refreshes when it chang
   let root;
   await renderer.act(async () => { root = renderer.create(React.createElement(Screen)); });
   assert.match(text(root), /Child's age 8/);
+  assert.equal(root.root.findAllByType('ProfileSwitcher').length, 1);
   button(root, 'Update Child Profile').props.onPress();
   assert.deepEqual(services.calls.navigations, [['Questionnaire', { mode: 'edit' }]]);
   services.state = { status: 'ready', child: { id: 'primary', questionnaire: { childAge: '9' } } };
@@ -151,5 +154,25 @@ test('edit mode blocks a missing profile', async () => {
   await renderer.act(async () => { root = renderer.create(React.createElement(Screen)); });
   assert.match(text(root), /no saved child profile to update/);
   assert.equal(services.calls.updates.length, 0);
+  await renderer.act(async () => { root.unmount(); });
+});
+
+test('a newly named empty profile invites answers and editing fills that child without creating another', async () => {
+  const services = harness({ status: 'ready', child: { id: 'new-child', displayName: 'Sam', questionnaire: {} } });
+  const Profile = loadScreen('ChildProfileScreen', services);
+  let root;
+  await renderer.act(async () => { root = renderer.create(React.createElement(Profile)); });
+  assert.match(text(root), /Your profile is ready/);
+  await renderer.act(async () => { button(root, 'Add questionnaire answers').props.onPress(); });
+  assert.deepEqual(services.calls.navigations, [['Questionnaire', { mode: 'edit' }]]);
+  await renderer.act(async () => { root.unmount(); });
+  services.route.params = { mode: 'edit' };
+  const Questionnaire = loadScreen('QuestionnaireScreen', services);
+  await renderer.act(async () => { root = renderer.create(React.createElement(Questionnaire)); });
+  await renderer.act(async () => { root.root.findByProps({ label: "Child's age" }).props.onChangeText('6'); });
+  await saveQuestionnaire(root, 'Save Profile Changes');
+  assert.equal(services.calls.creates.length, 0);
+  assert.equal(services.calls.updates[0].id, 'new-child');
+  assert.equal(services.calls.updates[0].data.childAge, '6');
   await renderer.act(async () => { root.unmount(); });
 });

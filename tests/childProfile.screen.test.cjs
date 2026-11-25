@@ -20,6 +20,7 @@ function loadScreen(services) {
     'react-native': { ActivityIndicator: 'ActivityIndicator', ScrollView: 'ScrollView', Text: 'Text', View: 'View', StyleSheet: { create: value => value } },
     'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
     '../components/AppButton': { __esModule: true, default: ({ label, onPress, disabled }) => React.createElement('Button', { onPress, disabled }, label) },
+    '../components/ChildProfileSwitcher': { __esModule: true, default: () => null },
     '../components/SectionCard': { __esModule: true, default: ({ title, children }) => React.createElement('Card', {}, React.createElement('Text', {}, title), children) },
     '../firebase/ActiveChildContext': { useActiveChild: () => ({ state: services.state, refresh: async () => {} }) },
     '../firebase/emulators': { useFirebaseEmulators: services.emulators ?? true },

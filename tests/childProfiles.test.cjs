@@ -21,6 +21,9 @@ function harness(initial = {}) {
       typeof base === 'object' && base.path ? `${base.path}/new-${++generated}` : ''),
     getDoc: async reference => snapshot(reference),
     getDocFromServer: async reference => snapshot(reference),
+    getDocs: async reference => ({ docs: [...records.keys()]
+      .filter(key => key.startsWith(`${reference.path}/`) && !key.slice(reference.path.length + 1).includes('/'))
+      .map(key => snapshot(ref(key))) }),
     serverTimestamp: () => 'SERVER_TIME',
     runTransaction: async (_db, callback) => {
       const staged = [];
@@ -58,7 +61,7 @@ function harness(initial = {}) {
   };
   try { instance._compile(compiled, file); }
   finally { Module._load = previous; }
-  return { service: instance.exports, records, writes, auth };
+  return { service: instance.exports, records, writes, auth, firestore };
 }
 
 test('new questionnaire creates one child, stores activeChildId and timestamps, then edits that child', async () => {
@@ -139,4 +142,101 @@ test('changing the active child selects only an existing child beneath the signe
   assert.equal((await service.loadActiveChild()).child.questionnaire.childAge, '9');
   await assert.rejects(service.changeActiveChild('missing'));
   assert.equal(records.get('users/parent-a').activeChildId, 'second');
+});
+
+test('profile list includes only usable children owned by the signed-in account in a stable order', async () => {
+  const { service, auth } = harness({
+    'users/parent-a/children/z': { displayName: 'Zoe', questionnaire: {}, schemaVersion: 1 },
+    'users/parent-a/children/b': { displayName: 'Alex', questionnaire: {}, schemaVersion: 1 },
+    'users/parent-a/children/a': { displayName: 'Alex', questionnaire: {}, schemaVersion: 1 },
+    'users/parent-a/children/b/documents/pdf': { displayName: 'Report', questionnaire: {} },
+    'users/parent-a/children/broken': { displayName: 'Broken' },
+    'users/parent-a/children/future': { questionnaire: {}, schemaVersion: 2 },
+    'users/parent-b/children/sibling': { displayName: 'Other account', questionnaire: {} },
+  });
+  assert.deepEqual((await service.listChildProfiles()).map(child => child.id), ['a', 'b', 'z']);
+  auth.currentUser = null;
+  await assert.rejects(service.listChildProfiles(), /Authentication required/);
+});
+
+test('profile list rejects a result received after the account changes', async () => {
+  const { service, auth, firestore } = harness();
+  firestore.getDocs = async () => {
+    auth.currentUser = { uid: 'parent-b' };
+    return { docs: [] };
+  };
+  await assert.rejects(service.listChildProfiles(), /Account changed/);
+});
+
+test('switching rejects invalid, malformed, and other-account children without changing the active profile', async () => {
+  const { service, records } = harness({
+    'users/parent-a': { activeChildId: 'first' },
+    'users/parent-a/children/broken': { displayName: 'Broken' },
+    'users/parent-b/children/private': { questionnaire: {}, schemaVersion: 1 },
+  });
+  for (const childId of ['../parent-b', 'broken', 'private']) await assert.rejects(service.changeActiveChild(childId));
+  assert.equal(records.get('users/parent-a').activeChildId, 'first');
+});
+
+test('renaming the active profile trims its name and preserves questionnaire, documents, conversation, and selection', async () => {
+  const childPath = 'users/parent-a/children/first';
+  const original = { displayName: 'Child profile', questionnaire: { childAge: '8', custom: 'keep' }, schemaVersion: 1, createdAt: 'CREATED', updatedAt: 'OLD' };
+  const { service, records } = harness({
+    'users/parent-a': { activeChildId: 'first' }, [childPath]: original,
+    [`${childPath}/documents/report`]: { displayName: 'Saved report' },
+    [`${childPath}/conversations/default/messages/message`]: { text: 'Saved conversation' },
+  });
+  await service.renameChildProfile('first', '  Alex  ');
+  assert.deepEqual(records.get(childPath), { ...original, displayName: 'Alex', updatedAt: 'SERVER_TIME' });
+  assert.equal(records.get('users/parent-a').activeChildId, 'first');
+  assert.deepEqual(records.get(`${childPath}/documents/report`), { displayName: 'Saved report' });
+  assert.deepEqual(records.get(`${childPath}/conversations/default/messages/message`), { text: 'Saved conversation' });
+});
+
+test('named profiles validate names and renaming refuses missing, inactive, or other-account children', async () => {
+  const { service, writes } = harness({
+    'users/parent-a': { activeChildId: 'first' },
+    'users/parent-a/children/first': { questionnaire: {}, schemaVersion: 1 },
+    'users/parent-a/children/second': { questionnaire: {}, schemaVersion: 1 },
+    'users/parent-b/children/private': { questionnaire: {}, schemaVersion: 1 },
+  });
+  for (const invalid of ['', '   ', 'a'.repeat(121), null]) {
+    await assert.rejects(service.renameChildProfile('first', invalid));
+    await assert.rejects(service.createNamedChildProfile(invalid));
+  }
+  for (const id of ['missing', 'second', 'private', '../parent-b']) await assert.rejects(service.renameChildProfile(id, 'Alex'));
+  assert.equal(writes.length, 0);
+  await service.renameChildProfile('first', 'a'.repeat(120));
+  assert.equal(writes.length, 1);
+});
+
+test('a named sibling is created and selected with no inherited profile data or changes to existing children', async () => {
+  const firstPath = 'users/parent-a/children/first';
+  const first = { displayName: 'Alex', questionnaire: { childAge: '8' }, schemaVersion: 1, createdAt: 'OLD' };
+  const { service, records } = harness({ 'users/parent-a': { activeChildId: 'first', accountSetting: 'keep' }, [firstPath]: first });
+  const id = await service.createNamedChildProfile('  Sam  ');
+  assert.notEqual(id, 'first');
+  assert.deepEqual(records.get(`users/parent-a/children/${id}`), {
+    displayName: 'Sam', questionnaire: {}, schemaVersion: 1, createdAt: 'SERVER_TIME', updatedAt: 'SERVER_TIME',
+  });
+  assert.deepEqual(records.get(firstPath), first);
+  assert.equal(records.get('users/parent-a').activeChildId, id);
+  assert.equal(records.get('users/parent-a').accountSetting, 'keep');
+  assert.equal((await service.loadActiveChild()).child.displayName, 'Sam');
+  await service.changeActiveChild('first');
+  assert.deepEqual((await service.loadActiveChild()).child.questionnaire, { childAge: '8' });
+});
+
+test('named creation supports the first profile and preserves unmigrated legacy answers before creating another', async () => {
+  const fresh = harness();
+  const firstId = await fresh.service.createNamedChildProfile('Alex');
+  assert.equal(fresh.records.get('users/parent-a').activeChildId, firstId);
+  assert.equal((await fresh.service.loadActiveChild()).child.displayName, 'Alex');
+  const legacy = { childAge: '7', customField: ['keep'] };
+  const { service, records } = harness({ 'users/parent-a': { questionnaire: legacy } });
+  const newId = await service.createNamedChildProfile('Sam');
+  assert.deepEqual(records.get('users/parent-a/children/primary').questionnaire, legacy);
+  assert.deepEqual(records.get('users/parent-a').questionnaire, legacy);
+  assert.deepEqual(records.get(`users/parent-a/children/${newId}`).questionnaire, {});
+  assert.equal(records.get('users/parent-a').activeChildId, newId);
 });

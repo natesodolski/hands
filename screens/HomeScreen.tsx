@@ -7,6 +7,7 @@ import { ActivityIndicator, ScrollView, StyleSheet, Text, View, useWindowDimensi
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import AppButton from '../components/AppButton';
+import ChildProfileSwitcher from '../components/ChildProfileSwitcher';
 import SectionCard from '../components/SectionCard';
 import { useActiveChild } from '../firebase/ActiveChildContext';
 import { useFirebaseEmulators } from '../firebase/emulators';
@@ -22,7 +23,7 @@ export default function HomeScreen() {
   const user = getAuth(firebaseApp).currentUser;
   const { state: childState, refresh } = useActiveChild();
   const profileStatus = childState.status === 'ready' ? 'saved' : childState.status === 'missing' ? 'empty' : childState.status;
-  const pdfOnly = childState.status === 'ready' && Object.keys(childState.child.questionnaire).length === 0;
+  const questionnaireEmpty = childState.status === 'ready' && Object.keys(childState.child.questionnaire).length === 0;
   const [isSigningOut, setIsSigningOut] = useState(false);
   const [logoutError, setLogoutError] = useState('');
   const signingOut = useRef(false);
@@ -50,13 +51,15 @@ export default function HomeScreen() {
             <Text style={styles.intro}>A calm place to keep helpful context and find support when you need it.</Text>
           </View>
 
+          <ChildProfileSwitcher />
+
           <View style={[styles.cardRow, width >= 760 && styles.cardRowWide]}>
             <SectionCard title="Child profile" style={styles.featureCard}>
               {profileStatus === 'loading' && <View style={styles.statusRow}><ActivityIndicator color={colors.primary} /><Text style={styles.statusText}>Checking your saved profile…</Text></View>}
               {profileStatus === 'saved' && <View style={styles.statusBadge}><Text style={styles.statusBadgeText}>Saved to your account</Text></View>}
               {profileStatus === 'empty' && <Text style={styles.cardText}>{useFirebaseEmulators ? 'You have not added a child profile yet. Start with the questionnaire or a PDF.' : 'You have not added a child profile yet. Start with the questionnaire.'}</Text>}
               {profileStatus === 'legacy' && <View style={styles.errorBox}><Text style={styles.cardText}>Your saved answers are available to review. We could not prepare them for the Assistant yet.</Text><AppButton label="Retry status" variant="text" onPress={() => void refresh()} /></View>}
-              {profileStatus === 'saved' && <Text style={styles.cardText}>{pdfOnly ? 'Your profile was started with a PDF. Search ready documents in the Assistant, or add questionnaire answers.' : 'Review or update the information you have shared. You can change it at any time.'}</Text>}
+              {profileStatus === 'saved' && <Text style={styles.cardText}>{questionnaireEmpty ? 'Your profile is ready. Open Child Profile to add questionnaire answers or manage documents.' : 'Review or update the information you have shared. You can change it at any time.'}</Text>}
               {profileStatus === 'error' && (
                 <View style={styles.errorBox}>
                   <Text accessibilityRole="alert" style={styles.error}>We could not check your profile. Check your connection and try again.</Text>
@@ -67,7 +70,7 @@ export default function HomeScreen() {
             </SectionCard>
 
             <SectionCard title="Hands Assistant" style={styles.featureCard}>
-              <Text style={styles.cardText}>{pdfOnly ? 'Ask a question and select Search documents to find supporting passages.' : profileStatus === 'saved' ? 'Ask a question or explore a practical idea about your child.' : 'Start your child profile before asking the Assistant.'}</Text>
+              <Text style={styles.cardText}>{questionnaireEmpty ? 'Ask a question or search ready documents. Add questionnaire answers to share more context about your child.' : profileStatus === 'saved' ? 'Ask a question or explore a practical idea about your child.' : 'Start your child profile before asking the Assistant.'}</Text>
               <AppButton label={profileStatus === 'saved' ? 'Open Assistant' : 'Review Child Profile'} variant="secondary" onPress={profileStatus === 'saved' ? () => navigation.navigate('Assistant') : openChildProfile} style={styles.cardAction} />
             </SectionCard>
           </View>

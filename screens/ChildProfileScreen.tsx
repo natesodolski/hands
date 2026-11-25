@@ -5,6 +5,7 @@ import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-nat
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import AppButton from '../components/AppButton';
+import ChildProfileSwitcher from '../components/ChildProfileSwitcher';
 import SectionCard from '../components/SectionCard';
 import { useActiveChild } from '../firebase/ActiveChildContext';
 import { useFirebaseEmulators } from '../firebase/emulators';
@@ -17,7 +18,7 @@ export default function ChildProfileScreen() {
   const route = useRoute<RouteProp<RootStackParamList, 'ChildProfile'>>();
   const { state: profile, refresh } = useActiveChild();
   const questionnaire = profile.status === 'ready' ? profile.child.questionnaire : profile.status === 'legacy' ? profile.questionnaire : null;
-  const pdfOnly = profile.status === 'ready' && Object.keys(profile.child.questionnaire).length === 0;
+  const questionnaireEmpty = profile.status === 'ready' && Object.keys(profile.child.questionnaire).length === 0;
 
   const openQuestionnaire = (mode: 'create' | 'edit') => navigation.navigate('Questionnaire', { mode });
 
@@ -27,6 +28,7 @@ export default function ChildProfileScreen() {
         <View style={styles.content}>
           <Text style={styles.eyebrow}>CHILD PROFILE</Text>
           <Text accessibilityRole="header" style={styles.title}>Child Profile</Text>
+          <ChildProfileSwitcher />
           {route.params?.updated && profile.status === 'ready' && (
             <View style={styles.successBox}><Text accessibilityRole="alert" style={styles.success}>Child profile saved. Your current answers are shown below.</Text></View>
           )}
@@ -36,13 +38,13 @@ export default function ChildProfileScreen() {
           {profile.status === 'missing' && <SectionCard title="Start your child's profile"><Text style={styles.message}>Choose how you would like to begin.</Text><AppButton label="Complete questionnaire" onPress={() => openQuestionnaire('create')} style={styles.action} /><AppButton label="Upload a PDF" variant="secondary" disabled={!useFirebaseEmulators} onPress={() => navigation.navigate('Documents')} style={styles.action} />{!useFirebaseEmulators && <Text style={styles.message}>PDF upload is available in the local development environment.</Text>}</SectionCard>}
           {questionnaire && <>
             {profile.status === 'ready' && <AppButton label="Manage Documents" variant="secondary" onPress={() => navigation.navigate('Documents')} style={styles.action} />}
-            <Text style={styles.intro}>{pdfOnly ? 'Your profile is ready for a PDF. Use Search documents in the Assistant to find passages from ready PDFs. You can add questionnaire answers anytime.' : 'Review the information saved to your account. You can update it at any time.'}</Text>
-            {!pdfOnly && profileSections(questionnaire).map(section => (
+            <Text style={styles.intro}>{questionnaireEmpty ? 'Your profile is ready. Add questionnaire answers anytime, or manage documents to upload a PDF in the local development environment. Search documents in the Assistant finds passages from ready PDFs.' : 'Review the information saved to your account. You can update it at any time.'}</Text>
+            {!questionnaireEmpty && profileSections(questionnaire).map(section => (
               <SectionCard key={section.title} title={section.title}>
                 {section.answers.map(answer => <View key={answer.label} style={styles.answerRow}><Text style={styles.answerLabel}>{answer.label}</Text><Text style={styles.answerValue}>{answer.value}</Text></View>)}
               </SectionCard>
             ))}
-            <AppButton label={pdfOnly ? 'Add questionnaire answers' : 'Update Child Profile'} onPress={() => openQuestionnaire('edit')} style={styles.action} />
+            <AppButton label={questionnaireEmpty ? 'Add questionnaire answers' : 'Update Child Profile'} onPress={() => openQuestionnaire('edit')} style={styles.action} />
           </>}
         </View>
       </ScrollView>

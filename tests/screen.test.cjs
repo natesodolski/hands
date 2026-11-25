@@ -186,3 +186,26 @@ test('switching active children clears the previous child conversation and scope
   assert.ok(services.saved.every(item => item.searchDocuments === true));
   await renderer.act(async () => { root.unmount(); });
 });
+
+test('switching children during an Assistant reply unlocks the new conversation and ignores the late reply', async () => {
+  const services = harness(async () => {});
+  let reply;
+  services.queryGPT = { queryGPT: () => new Promise(resolve => { reply = resolve; }), ChatRequestError: class extends Error {} };
+  const ChatScreen = loadChatScreen(services);
+  let root;
+  await renderer.act(async () => { root = renderer.create(React.createElement(ChatScreen)); });
+  await renderer.act(async () => { input(root).props.onChangeText('Question for first child'); });
+  await renderer.act(async () => { sendButton(root).props.onPress(); });
+  assert.equal(sendButton(root).props.accessibilityState.busy, true);
+  services.childState = { status: 'loading' };
+  await renderer.act(async () => { root.update(React.createElement(ChatScreen)); });
+  services.childState = { status: 'ready', child: { id: 'second', questionnaire: {} } };
+  await renderer.act(async () => { root.update(React.createElement(ChatScreen)); });
+  await renderer.act(async () => { input(root).props.onChangeText('Question for second child'); });
+  assert.equal(sendButton(root).props.disabled, false);
+  assert.equal(sendButton(root).props.accessibilityState.busy, false);
+  await renderer.act(async () => { reply('LATE FIRST CHILD ANSWER'); });
+  assert.deepEqual(root.root.findByType('FlatList').props.data, []);
+  assert.doesNotMatch(text(root), /Retry message/);
+  await renderer.act(async () => { root.unmount(); });
+});

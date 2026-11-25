@@ -49,6 +49,7 @@ export default function ChatbotScreen() {
       setPendingMessages([]);
       setInput('');
       setSearchDocuments(false);
+      setIsSending(false);
     }
     if (!uid) {
       setLoadError('Please sign in again to use the assistant.');
