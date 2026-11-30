@@ -35,6 +35,7 @@ ui-debug.log
 pubsub-debug.log
 firebase-export-*/
 .firebase-emulator-data/
+.firebase-emulator-tmp/
 
 # macOS
 .DS_Store

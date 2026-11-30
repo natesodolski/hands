@@ -8,3 +8,4 @@ require('./documents.screen.test.cjs');
 require('./childProfile.screen.test.cjs');
 require('./documentService.test.cjs');
 require('./documentConsent.test.cjs');
+require('./emulator-environment.test.cjs');

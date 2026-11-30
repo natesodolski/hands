@@ -64,6 +64,10 @@ From the repository root in Windows PowerShell, start the emulators:
 npm run emulators
 ```
 
+The launcher uses Firebase CLI 15.37.0 and gives every run its own temporary directory under ignored `.firebase-emulator-tmp/`. Test runs also use separate temporary directories. This works around a [Firebase Storage emulator bug](https://github.com/firebase/firebase-tools/issues/11284) where stopping another instance removes the shared `firebase/storage/blobs` directory and causes `ENOENT` during uploads. Temporary folders are not backups; use the export/import options below to keep emulator state. If an already-running emulator has this error, recreating the exact missing `blobs` directory allows new uploads without losing the current questionnaire or sign-in session. Previously deleted PDF bytes cannot be recovered by recreating the directory; re-upload those PDFs. Use `npm run emulators` for future starts.
+
+`AI_MODE` is case-sensitive and belongs in `functions/.env.local`. A change requires restarting the Functions emulator. `AI_MODE=live` supports ordinary chat, and PDFs still upload and extract locally. Questions that search PDF contents currently require `AI_MODE=mock`, because the upload consent permits only local processing; live document questions return a failure before any provider call.
+
 In a second PowerShell window, inspect eligible records without mutation, then explicitly execute cleanup:
 
 ```powershell
