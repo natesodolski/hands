@@ -2,7 +2,7 @@
 
 Hands is a mobile and web app I built for caregivers of autistic children and children with other disabilities. It keeps a child's questionnaire, support documents, and conversation together so a caregiver can ask a practical question without re-explaining the child's needs each time.
 
-**[Watch the demo: Where can Alex eat lunch on assembly days?](VIDEO_URL)**
+https://youtu.be/gz-fQlKs1uw
 
 The video follows Alex, a fictional nine-year-old. His caregiver's questionnaire explains **why** he might want a quieter place to eat. His school plan says **where** he can go: on assembly days, he may choose the library lunch table. That detail comes from page 2 of his plan, not from an assumption about his diagnosis.
 
